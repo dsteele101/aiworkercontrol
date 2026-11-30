@@ -33,6 +33,9 @@ pub struct Settings {
     /// Agent runs an item may use before it goes on hold.
     #[serde(default = "default_max_turns")]
     pub max_turns: u32,
+    /// Items on hold at which workers stop taking new items from `open`.
+    #[serde(default = "default_max_held")]
+    pub max_held: usize,
     /// Turns an item uses before each further rework reassesses all the
     /// feedback so far; 0 is off.
     #[serde(default)]
@@ -77,6 +80,13 @@ pub const DEFAULT_MAX_TURNS: u32 = 3;
 
 fn default_max_turns() -> u32 {
     DEFAULT_MAX_TURNS
+}
+
+/// The default for [`Settings::max_held`].
+pub const DEFAULT_MAX_HELD: usize = 10;
+
+fn default_max_held() -> usize {
+    DEFAULT_MAX_HELD
 }
 
 fn default_enabled() -> bool {
@@ -223,6 +233,7 @@ impl Default for Settings {
             projects: Vec::new(),
             cli_dir: None,
             max_turns: DEFAULT_MAX_TURNS,
+            max_held: DEFAULT_MAX_HELD,
             reassess_after_turns: 0,
             limits: UsageLimits::default(),
             fallbacks: Vec::new(),
@@ -351,6 +362,7 @@ impl Settings {
             projects,
             cli_dir: self.cli_dir.clone(),
             max_turns: self.max_turns.max(1),
+            max_held: self.max_held.max(1),
             reassess_after_turns: self.reassess_after_turns,
             limits: self.limits.clone(),
             fallbacks,

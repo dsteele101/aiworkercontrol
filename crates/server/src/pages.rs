@@ -13,7 +13,8 @@ use worker_pool::{
 };
 
 use crate::routes::{
-    MAX_BUILD_JOBS, MAX_ISSUE_BATCH, MAX_RETENTION_DAYS, MAX_TURNS, MAX_WEIGHT, MAX_WORKERS,
+    MAX_BUILD_JOBS, MAX_HELD, MAX_ISSUE_BATCH, MAX_RETENTION_DAYS, MAX_TURNS, MAX_WEIGHT,
+    MAX_WORKERS,
 };
 use crate::{AppState, Settings};
 
@@ -903,6 +904,9 @@ pub(crate) fn dashboard(app: &AppState, notice: Option<String>) -> Markup {
         .iter()
         .map(|s| (*s, queue.list(*s).unwrap_or_default()))
         .collect();
+    let hold_full = items
+        .iter()
+        .any(|(state, list)| *state == ItemState::Hold && list.len() >= settings.max_held.max(1));
     let provider = settings.provider(settings.active);
     let auth = match provider {
         Some(p) if p.use_api_key || !settings.active.supports_plan() => "API key",
@@ -919,6 +923,8 @@ pub(crate) fn dashboard(app: &AppState, notice: Option<String>) -> Markup {
                 }
                 @if !snapshot.intake {
                     span.pill.warn { "New work paused" }
+                } @else if hold_full {
+                    span.pill.warn { "Hold is full" }
                 }
                 div { strong { (settings.active.label()) } " " span.muted { "(" (auth) ")" } }
                 div.bar {
@@ -978,6 +984,8 @@ pub(crate) fn dashboard(app: &AppState, notice: Option<String>) -> Markup {
                                     p.bad { "Waiting: plan usage reached the stop level." }
                                 } @else if !snapshot.intake {
                                     p.muted { "Waiting for review feedback; new work is paused." }
+                                } @else if hold_full {
+                                    p.bad { "Waiting: " (settings.max_held) " or more items are on hold. Return or close some to take new work." }
                                 } @else {
                                     p.muted { "Waiting for open work." }
                                 }
@@ -1360,6 +1368,17 @@ pub(crate) fn settings(
                             p.hint {
                                 "Every agent run on an item is a turn, failed ones included; failures retry until "
                                 "the limit, then the item goes on hold for you to review and return."
+                            }
+                        }
+                        button { "Save" }
+                    }
+                    form.srow method="post" action="/settings/max-held" {
+                        div.sfield {
+                            label.f for="max_held" { "Most items on hold" }
+                            input #max_held type="number" name="max_held" min="1" max=(MAX_HELD) value=(settings.max_held);
+                            p.hint {
+                                "Once this many items are on hold, workers stop taking new items from open "
+                                "until you return or close some. Reworks of items in review carry on."
                             }
                         }
                         button { "Save" }

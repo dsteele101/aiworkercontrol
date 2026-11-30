@@ -22,6 +22,8 @@ use crate::{AppState, login, pages};
 pub(crate) const MAX_WORKERS: usize = 32;
 /// The highest turn limit the UI allows.
 pub(crate) const MAX_TURNS: u32 = 50;
+/// The highest limit on items on hold the UI allows.
+pub(crate) const MAX_HELD: usize = 1000;
 /// The most days a rejected suggestion may be kept.
 pub(crate) const MAX_RETENTION_DAYS: u32 = 365;
 /// The highest provider weight the UI allows.
@@ -61,6 +63,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/notes/revert", post(revert_notes))
         .route("/notes/compact", post(compact_notes))
         .route("/settings/max-turns", post(set_max_turns))
+        .route("/settings/max-held", post(set_max_held))
         .route("/settings/reassess-after", post(set_reassess_after))
         .route("/settings/suggestion-retention", post(set_retention))
         .route("/settings/review-comments", post(set_review_comments))
@@ -646,6 +649,26 @@ async fn set_max_turns(State(app): State<AppState>, Form(f): Form<MaxTurnsForm>)
             Ok(())
         }),
     );
+    Redirect::to("/settings")
+}
+
+#[derive(Deserialize)]
+struct MaxHeldForm {
+    max_held: usize,
+}
+
+async fn set_max_held(State(app): State<AppState>, Form(f): Form<MaxHeldForm>) -> Redirect {
+    let max_held = f.max_held.clamp(1, MAX_HELD);
+    let saved = app.update_settings(|s| {
+        s.max_held = max_held;
+        Ok(())
+    });
+    if saved.is_ok() {
+        app.notify(format!(
+            "Workers stop taking new items while {max_held} or more are on hold."
+        ));
+    }
+    report(&app, saved);
     Redirect::to("/settings")
 }
 
