@@ -55,6 +55,9 @@ pub struct PoolConfig {
     pub cli_dir: Option<PathBuf>,
     /// Agent runs an item may use before it goes to `hold`; at least 1.
     pub max_turns: u32,
+    /// Items on hold at which workers stop taking new items from `open`;
+    /// at least 1. Reworks of items in review carry on.
+    pub max_held: usize,
     /// Once an item has used this many turns, each further rework first
     /// reassesses all the feedback so far rather than only the latest;
     /// 0 turns it off.

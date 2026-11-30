@@ -756,6 +756,31 @@ async fn max_turns_is_saved_and_clamped() {
 }
 
 #[tokio::test]
+async fn max_held_is_saved_and_clamped() {
+    let app = app();
+    assert_eq!(app.saved().max_held, 10);
+    let (_, page) = app.get("/settings").await;
+    assert!(page.contains(r#"name="max_held""#), "{page}");
+    app.post("/settings/max-held", "max_held=4").await;
+    assert_eq!(app.saved().max_held, 4);
+    assert_eq!(app.state.pool().config().max_held, 4);
+    app.post("/settings/max-held", "max_held=0").await;
+    assert_eq!(app.saved().max_held, 1);
+}
+
+#[tokio::test]
+async fn a_full_hold_is_shown_on_the_dashboard() {
+    let app = app();
+    app.post("/settings/max-held", "max_held=2").await;
+    write_items(&app, "hold", "stuck", 1);
+    let (_, page) = app.get("/").await;
+    assert!(!page.contains("Hold is full"), "{page}");
+    write_items(&app, "hold", "stuck", 2);
+    let (_, page) = app.get("/").await;
+    assert!(page.contains("Hold is full"), "{page}");
+}
+
+#[tokio::test]
 async fn reassess_after_turns_is_saved_and_clamped() {
     let app = app();
     assert_eq!(app.saved().reassess_after_turns, 0);

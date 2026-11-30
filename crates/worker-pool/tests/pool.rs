@@ -216,6 +216,7 @@ fn fixture(items: &[(&str, &str)], workers: usize) -> Fixture {
         projects: vec![Project::new("demo", &spec, &repo)],
         cli_dir: Some(bin),
         max_turns: 1,
+        max_held: 10,
         reassess_after_turns: 0,
         limits: UsageLimits::default(),
         fallbacks: Vec::new(),
@@ -819,6 +820,31 @@ async fn paused_intake_leaves_open_items_until_resumed() {
     assert_eq!(queue.list(State::Open).unwrap().len(), 1);
 
     pool.set_intake(true);
+    wait_for(&pool, |s| {
+        queue.list(State::Closed).unwrap().len() == 1 && idle(s)
+    })
+    .await;
+    pool.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_hold_leaves_open_items_until_one_is_cleared() {
+    let mut fx = fixture(&[("good.txt", "Fix the thing")], 1);
+    fx.config.max_held = 2;
+    let hold = fx.root.join("work/hold/demo");
+    fs::create_dir_all(&hold).unwrap();
+    for name in ["a.txt", "b.txt"] {
+        fs::write(hold.join(name), "stuck").unwrap();
+    }
+    let queue = Queue::new(fx.root.join("work"));
+    let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
+    pool.start();
+    wait_for(&pool, |s| s.workers.len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(queue.list(State::Open).unwrap().len(), 1);
+
+    fs::remove_file(hold.join("b.txt")).unwrap();
+    pool.set_config(fx.config.clone());
     wait_for(&pool, |s| {
         queue.list(State::Closed).unwrap().len() == 1 && idle(s)
     })

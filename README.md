@@ -131,6 +131,7 @@ and git-ignored). You can also edit it by hand while the app is stopped.
 workers = 2                  # parallel workers
 active = "anthropic"         # anthropic | gemini | open_ai | deepseek | open_router | open_ai_compatible | mistral | freebuff
 max_turns = 3                # agent runs an item may use before going on hold
+max_held = 10                # items on hold at which workers stop taking new work
 fallbacks = ["gemini"]       # providers to fail over to, or to share work with
 # cli_dir = "/opt/agents/bin"  # where claude/codex/agy/vibe/gh live; PATH when unset
 

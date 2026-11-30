@@ -75,7 +75,8 @@ impl Shared {
     }
 
     /// Claims the next item to run: first an in-review item whose feedback
-    /// waits for a worker, then, while intake is on, an open item.
+    /// waits for a worker, then, while intake is on and fewer than
+    /// [`PoolConfig::max_held`] items are on hold, an open item.
     fn claim(&self) -> Result<Option<Claim>, PoolError> {
         let config = self.config.borrow().clone();
         let Some(general) = self.pick(&config, None) else {
@@ -118,7 +119,7 @@ impl Shared {
                 return Ok(Some(self.claimed(item, project, &config, kind, pick)));
             }
         }
-        if !*self.intake.borrow() {
+        if !*self.intake.borrow() || self.queue.list(ItemState::Hold)?.len() >= config.max_held {
             return Ok(None);
         }
         let item = self
