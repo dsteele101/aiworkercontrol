@@ -141,8 +141,10 @@ impl Shared {
         }
         // A run must add commits: to the base on a first attempt, to the
         // pushed head on a rework. The exception is a rework whose agent
-        // explains why it has nothing to change.
-        let added = git::commits_since(&worktree, &since).await?;
+        // explains why it has nothing to change. Commits already upstream
+        // are not the run's: an agent may catch its branch up with a remote.
+        let own_remote = project.pr.as_ref().map(|pr| pr.push_remote.as_str());
+        let added = git::own_commits(&worktree, &since, own_remote).await?;
         let unchanged = added.is_empty();
         if unchanged && !may_leave_unchanged(kind, &outcome) {
             return Err(PoolError::NoCommits(branch));

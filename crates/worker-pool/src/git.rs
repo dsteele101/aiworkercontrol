@@ -179,6 +179,24 @@ pub(crate) async fn commits_since(worktree: &Path, base: &str) -> Result<Vec<Str
     Ok(out.lines().map(str::to_string).collect())
 }
 
+/// The commits on the worktree's branch that neither `base` nor any remote
+/// other than `own_remote` has, newest first, as `<short hash> <subject>`:
+/// the branch's own work, without upstream commits an agent brought onto it
+/// by catching up with a remote. Commits on `own_remote`, where the app
+/// pushes its branches, still count.
+pub(crate) async fn own_commits(
+    worktree: &Path,
+    base: &str,
+    own_remote: Option<&str>,
+) -> Result<Vec<String>, PoolError> {
+    let exclude = own_remote.map(|remote| format!("--exclude={remote}/*"));
+    let mut args = vec!["log", "--format=%h %s", "HEAD", "--not", base];
+    args.extend(exclude.as_deref());
+    args.push("--remotes");
+    let out = git(worktree, &args).await?;
+    Ok(out.lines().map(str::to_string).collect())
+}
+
 /// What the worktree's `HEAD` changed since `base`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct DiffStat {
