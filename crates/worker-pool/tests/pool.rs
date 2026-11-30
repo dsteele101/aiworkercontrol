@@ -118,6 +118,10 @@ case "$prompt" in
   *NO-COMMIT*)
     echo '{"type":"result","is_error":false,"result":"looked around"}'
     exit 0 ;;
+  *CATCHES-UP*)
+    git reset -q --hard origin/main
+    echo '{"type":"result","is_error":false,"result":"nothing to fix on upstream main"}'
+    exit 0 ;;
   *WAITS-IN-BACKGROUND*)
     echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","description":"Run the engine suite"}]}'
     echo '{"type":"system","subtype":"post_turn_summary","status_detail":"Fix written; waiting on the suite"}'
@@ -1203,6 +1207,61 @@ async fn unpublished_work_goes_on_hold() {
     assert!(reason.contains("boom from gh"), "{reason}");
     let result = fs::read_to_string(fx.root.join("work/hold/demo/good.result.md")).unwrap();
     assert!(result.contains("- Not published: "), "{result}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upstream_commits_fetched_onto_the_branch_are_not_its_work() {
+    let mut fx = fixture(&[("stale.txt", "CATCHES-UP")], 1);
+    with_pull_requests(&mut fx);
+    // Upstream has moved on from the local main the branch is cut from.
+    let repo = fx.root.join("repo");
+    let upstream = fx.root.join("upstream.git");
+    sh(
+        &fx.root,
+        &["init", "-q", "--bare", &upstream.display().to_string()],
+    );
+    sh(
+        &repo,
+        &["remote", "add", "origin", &upstream.display().to_string()],
+    );
+    sh(&repo, &["switch", "-q", "-c", "newer"]);
+    sh(
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "fix: someone else's change (#9)",
+        ],
+    );
+    sh(&repo, &["push", "-q", "origin", "newer:main"]);
+    sh(&repo, &["switch", "-q", "main"]);
+    sh(&repo, &["branch", "-q", "-D", "newer"]);
+    sh(&repo, &["fetch", "-q", "origin"]);
+
+    let queue = Queue::new(fx.root.join("work"));
+    let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
+    pool.start();
+    wait_for(&pool, |_| {
+        queue.list(State::Hold).unwrap().len() + queue.list(State::InReview).unwrap().len() == 1
+    })
+    .await;
+    pool.stop();
+
+    assert_eq!(
+        held(&pool),
+        vec![(
+            "stale.txt".into(),
+            "agent finished without committing to ai/stale".into()
+        )]
+    );
+    let calls = fs::read_to_string(fx.root.join("bin/gh.calls")).unwrap_or_default();
+    assert!(!calls.contains("pr create"), "{calls}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
