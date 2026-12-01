@@ -29,3 +29,9 @@ Every change you make is an AI-assisted contribution to phase-rs/phase. Follow t
 - Write the pull request draft from .github/PULL_REQUEST_TEMPLATE.md, filling every section from these actual results, including the exact Gate A and Final review-impl lines. Never fill in a result that was not produced.
 
 If a gate fails, or the work falls outside what AI-CONTRIBUTOR.md allows, stop and explain why in your summary instead of writing the pull request draft. Do not push or open the pull request yourself; that is done for you once you finish.
+
+#Testing
+Tilt does not run for your worktree, so `./scripts/tilt-wait.sh` answers 3 ("cannot answer"); run cargo directly instead of waiting on Tilt. The phase-engine suites differ greatly in cost:
+- `cargo test -p phase-engine --lib` runs about 15,000 unit tests in roughly a minute. Run it for any engine or parser change.
+- The integration tests are five binaries: `integration` (tests/integration/main.rs, about 20 minutes on its own) and `integration_2` to `integration_5` (2 to 3 minutes each). Run only your own tests, by binary and name, e.g. `cargo test -p phase-engine --test integration_3 bumis_feast_lecture`.
+- Leave the full integration run (about 30 minutes) to the pull request's CI.
