@@ -21,8 +21,7 @@ impl Shared {
         let Some(url) = pickup_issue(project, &meta).filter(|_| !meta.issue_noted) else {
             return;
         };
-        let body = "An AI worker has picked up this issue and is working on it. \
-                    A summary and the pull request link will follow here.";
+        let body = pickup_comment(reporting_issue(project, &meta).is_some());
         let gh = github::program(self.config.borrow().cli_dir.as_deref());
         let result = github::comment_on_issue(&gh, &url, body).await;
         if self.shown(item, EventKind::IssueCommented, &url, result) {
@@ -113,6 +112,17 @@ fn pickup_issue(project: &Project, meta: &ItemMeta) -> Option<String> {
         meta.issue_url.clone().filter(|u| github::is_issue_url(u))
     } else {
         reporting_issue(project, meta)
+    }
+}
+
+/// The pickup comment, which promises a closing summary only when one will
+/// follow.
+fn pickup_comment(reports_back: bool) -> &'static str {
+    if reports_back {
+        "An AI worker has picked up this issue and is working on it. \
+         A summary and the pull request link will follow here."
+    } else {
+        "An AI worker has picked up this issue and is working on it."
     }
 }
 
@@ -217,6 +227,12 @@ mod tests {
             ..meta("https://example.com/tickets/4")
         };
         assert_eq!(pickup_issue(&project(true), &page), None);
+    }
+
+    #[test]
+    fn only_a_reported_to_issue_is_promised_a_summary() {
+        assert!(pickup_comment(true).contains("will follow"));
+        assert!(!pickup_comment(false).contains("will follow"));
     }
 
     #[test]
