@@ -463,6 +463,10 @@ pub(crate) fn work(notice: Option<String>, projects: &[String]) -> Markup {
                     @for name in projects { option value=(name) { (name) } }
                 }
                 button.primary { "Import" }
+                label.switch style="flex-basis:100%" {
+                    input type="checkbox" name="pickup_note" checked;
+                    div { b { "Note the pickup on the issue" } " (GitHub only): comment that an AI worker has picked it up when one starts on it." }
+                }
             }
             p.muted {
                 "Adds the issue at a link to the queue as open work. Issues on GitHub, GitLab, Bitbucket Cloud and "

@@ -2805,7 +2805,7 @@ async fn a_web_page_link_becomes_an_open_item() {
     .await;
 
     // The only project takes it.
-    let item = pool.import_issue_link(&link, None).await.unwrap();
+    let item = pool.import_issue_link(&link, None, true).await.unwrap();
     assert_eq!(item.project, "demo");
     assert!(item.file.starts_with("url-127-0-0-1"), "{item}");
     assert_eq!(queue.list(State::Open).unwrap(), vec![item.clone()]);
@@ -2819,9 +2819,10 @@ async fn a_web_page_link_becomes_an_open_item() {
     let meta = pool.meta(State::Open, &item).unwrap();
     assert_eq!(meta.title.as_deref(), Some("Login fails"));
     assert_eq!(meta.issue_url.as_deref(), Some(link.as_str()));
+    assert!(meta.pickup_note);
 
     // The same link is not imported twice.
-    let err = pool.import_issue_link(&link, None).await.unwrap_err();
+    let err = pool.import_issue_link(&link, None, true).await.unwrap_err();
     assert!(matches!(err, PoolError::AlreadyImported { .. }), "{err}");
 }
 
@@ -2832,12 +2833,12 @@ async fn a_link_that_cannot_be_imported_leaves_nothing_queued() {
     let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
 
     let err = pool
-        .import_issue_link("not a link", None)
+        .import_issue_link("not a link", None, true)
         .await
         .unwrap_err();
     assert!(matches!(err, PoolError::Issues { .. }), "{err}");
     let err = pool
-        .import_issue_link("https://example.com/x", Some("nope"))
+        .import_issue_link("https://example.com/x", Some("nope"), true)
         .await
         .unwrap_err();
     assert!(matches!(err, PoolError::UnknownProject(_)), "{err}");
@@ -2847,7 +2848,7 @@ async fn a_link_that_cannot_be_imported_leaves_nothing_queued() {
     fx.config.projects.push(second);
     let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
     let err = pool
-        .import_issue_link("https://example.com/x", None)
+        .import_issue_link("https://example.com/x", None, true)
         .await
         .unwrap_err();
     assert!(matches!(err, PoolError::NoProjectForLink(_)), "{err}");

@@ -63,6 +63,11 @@ pub struct ItemMeta {
     /// The issue the item was imported from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_url: Option<String>,
+    /// Whether to tell the issue that an agent picked the item up even though
+    /// its project's issue source does not keep issues informed: asked for
+    /// when the issue was imported by hand.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pickup_note: bool,
     /// Whether the issue was told that an agent picked the item up.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub issue_noted: bool,

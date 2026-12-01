@@ -18,7 +18,7 @@ impl Shared {
     /// up, once.
     pub(super) async fn note_pickup(&self, item: &WorkItem, project: &Project) {
         let meta = self.item_meta(ItemState::InProgress, item);
-        let Some(url) = reporting_issue(project, &meta).filter(|_| !meta.issue_noted) else {
+        let Some(url) = pickup_issue(project, &meta).filter(|_| !meta.issue_noted) else {
             return;
         };
         let body = "An AI worker has picked up this issue and is working on it. \
@@ -105,6 +105,17 @@ fn reporting_issue(project: &Project, meta: &ItemMeta) -> Option<String> {
     reports.then(|| url.to_string())
 }
 
+/// The link of the issue to tell that an agent picked `meta`'s item up: the
+/// reported-to one, or any GitHub issue the item was imported by hand from
+/// with that asked for.
+fn pickup_issue(project: &Project, meta: &ItemMeta) -> Option<String> {
+    if meta.pickup_note {
+        meta.issue_url.clone().filter(|u| github::is_issue_url(u))
+    } else {
+        reporting_issue(project, meta)
+    }
+}
+
 /// The GitHub issue link on a line of its own in the text of an item made
 /// from an issue.
 fn issue_link(body: &str) -> Option<String> {
@@ -189,6 +200,23 @@ mod tests {
             None
         );
         assert_eq!(reporting_issue(&project(true), &ItemMeta::default()), None);
+    }
+
+    #[test]
+    fn a_hand_imported_issue_can_ask_for_the_pickup_note() {
+        let url = "https://github.com/o/r/issues/4";
+        let asked = ItemMeta {
+            pickup_note: true,
+            ..meta(url)
+        };
+        assert_eq!(pickup_issue(&project(false), &asked).as_deref(), Some(url));
+        assert_eq!(pickup_issue(&project(true), &asked).as_deref(), Some(url));
+        assert_eq!(pickup_issue(&project(false), &meta(url)), None);
+        let page = ItemMeta {
+            pickup_note: true,
+            ..meta("https://example.com/tickets/4")
+        };
+        assert_eq!(pickup_issue(&project(true), &page), None);
     }
 
     #[test]
