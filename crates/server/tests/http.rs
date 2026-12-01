@@ -128,6 +128,8 @@ async fn importing_an_issue_reports_why_it_cannot() {
     let app = app();
     let (_, body) = app.get("/work").await;
     assert!(body.contains(r#"action="/import/issue""#), "{body}");
+    // The pickup note is asked for unless the box is cleared.
+    assert!(body.contains(r#"name="pickup_note" checked"#), "{body}");
 
     let status = app.post("/import/issue", "url=not+a+link&project=").await;
     assert_eq!(status, StatusCode::SEE_OTHER);

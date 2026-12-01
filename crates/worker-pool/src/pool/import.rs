@@ -101,10 +101,14 @@ impl Supervisor {
     ///
     /// Without `project`, the one whose pull requests or issue source are for
     /// the link's repository takes it, or the only project there is.
+    ///
+    /// With `pickup_note`, a GitHub issue gets a comment when an agent picks
+    /// the item up, whether or not the project keeps its issues informed.
     pub async fn import_issue_link(
         &self,
         link: &str,
         project: Option<&str>,
+        pickup_note: bool,
     ) -> Result<WorkItem, PoolError> {
         let link = link.trim();
         let config = self.config();
@@ -184,6 +188,7 @@ impl Supervisor {
         let saved = ItemMeta {
             title: Some(issue.title.clone()),
             issue_url: Some(issue.url.clone()),
+            pickup_note,
             ..ItemMeta::default()
         }
         .save(queue, ItemState::Open, &item);

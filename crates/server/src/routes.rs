@@ -341,13 +341,19 @@ struct ImportIssueForm {
     url: String,
     #[serde(default)]
     project: String,
+    /// Present when the box asking for a pickup comment is ticked.
+    pickup_note: Option<String>,
 }
 
 async fn import_issue_link(
     State(app): State<AppState>,
     Form(f): Form<ImportIssueForm>,
 ) -> Redirect {
-    let message = match app.pool().import_issue_link(&f.url, Some(&f.project)).await {
+    let imported = app
+        .pool()
+        .import_issue_link(&f.url, Some(&f.project), f.pickup_note.is_some())
+        .await;
+    let message = match imported {
         Ok(item) => format!("Imported the issue as {item}; it is open."),
         Err(e) => format!("Could not import the issue: {e}"),
     };
