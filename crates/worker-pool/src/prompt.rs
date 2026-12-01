@@ -26,9 +26,7 @@ pub(crate) fn build(project: &Project, item: &WorkItem, body: &str) -> Result<St
          rules (CLAUDE.md, AGENTS.md, GEMINI.md or similar) wherever they apply.\n\n\
          You are in a dedicated git worktree on branch `{branch}`, cut from `{base}`.\n\
          - Implement the work item completely, with tests, in the repository's style.\n\
-         - Run the repository's own checks for what you changed. `CARGO_TARGET_DIR` \
-           points at a build cache kept between your runs, and `CARGO_BUILD_JOBS` \
-           sets how many build jobs you may use; leave both as they are.\n\
+         {CHECKS}\
          - When the spec files ask you to record notes in a spec file, edit that \
            file in place in the spec directory.\n\
          - Commit your work on `{branch}` using the repository's commit message \
@@ -86,9 +84,7 @@ pub(crate) fn build_rework(
          - Address each point of the feedback that is correct, and fix failing CI. \
            If you disagree with a point, leave the code as it is and say why in \
            your summary.\n\
-         - Run the repository's own checks for what you changed. `CARGO_TARGET_DIR` \
-           points at a build cache kept between your runs, and `CARGO_BUILD_JOBS` \
-           sets how many build jobs you may use; leave both as they are.\n\
+         {CHECKS}\
          - Commit the changes on `{branch}` as new commits, using the repository's \
            commit message conventions; do not rewrite or squash the existing ones. \
            Do not push, and do not switch branches: the pull request is updated \
@@ -124,6 +120,18 @@ fn reassess_section(pr_url: &str, branch: &str) -> String {
          action you chose, and why.\n\n"
     )
 }
+
+/// How to verify a change without spending the run on whole test suites,
+/// which on a large repository can take longer than the change itself.
+const CHECKS: &str = "- Run the repository's own checks for what you changed, at the \
+     narrowest scope that covers it: the tests for the code you touched, selected by \
+     package, test binary or test name, rather than whole test suites. Leave full \
+     suites to CI unless the repository's instructions require them before you \
+     commit; then run each one once, last. Save the output of any long run to a file \
+     and search that file for the failures. After fixing a failure, rerun only the \
+     tests that failed, not the whole suite. `CARGO_TARGET_DIR` points at a build \
+     cache kept between your runs, and `CARGO_BUILD_JOBS` sets how many build jobs \
+     you may use; leave both as they are.\n";
 
 /// How to wait for long-running commands without hanging the run.
 const WAITING: &str = "- When you start a command in the background, rely on your tool's \
@@ -273,6 +281,20 @@ mod tests {
         assert!(prompt.contains(&format!("gh pr view {pr}")));
         assert!(prompt.contains("<review-feedback>\nRename it.\n</review-feedback>"));
         assert!(prompt.contains("Begin your summary"));
+    }
+
+    #[test]
+    fn both_prompts_ask_for_targeted_checks() {
+        let spec = tempfile::tempdir().unwrap();
+        let project = Project::new("phase", spec.path(), "/dev/phase");
+        let item = WorkItem::new("phase", "timesifter.txt");
+        let first = build(&project, &item, "x").unwrap();
+        let rework = build_rework(&project, &item, "x", "pr", "Rename it.", false).unwrap();
+        for prompt in [first, rework] {
+            assert!(prompt.contains("rather than whole test suites"));
+            assert!(prompt.contains("rerun only the tests that failed"));
+            assert!(prompt.contains("`CARGO_TARGET_DIR` points at a build cache"));
+        }
     }
 
     #[test]
