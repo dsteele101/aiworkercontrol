@@ -12,6 +12,12 @@
     closed: "closed", hold: "on hold" };
   const OUTCOMES = ["review", "closed", "hold", "failed"];
   const FILTER_KEYS = ["q", "project", "provider", "model", "effort", "state", "from", "to"];
+  // The run-length chart's lines: label, color and how a day's lengths become a point.
+  const DURATION_SERIES = {
+    mean: ["Average", PALETTE[0], (xs) => xs.length ? sum(xs) / xs.length : null],
+    median: ["Median", PALETTE[2], (xs) => median(xs)],
+    p95: ["95th percentile", PALETTE[3], (xs) => percentile(xs, 95)],
+  };
   const GROUPS = { provider: "Provider", model: "Model", effort: "Effort",
     project: "Project", reason: "Reason for the run" };
 
@@ -72,6 +78,12 @@
     const s = [...xs].sort((a, b) => a - b);
     const mid = s.length >> 1;
     return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+  }
+  // The nearest-rank percentile: the smallest value at least p% of xs are at or below.
+  function percentile(xs, p) {
+    if (!xs.length) return null;
+    const s = [...xs].sort((a, b) => a - b);
+    return s[Math.max(0, Math.ceil(p / 100 * s.length) - 1)];
   }
   // A backfilled run's length is unknown (stored as 0), and so are the times of
   // an item with such runs: they are counted from when it was queued.
@@ -155,6 +167,7 @@
       render();
     });
     $("group-by").addEventListener("input", (e) => { group = e.target.value; render(); });
+    $("duration-series").addEventListener("change", render);
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
   }
 
@@ -219,7 +232,8 @@
       scales: Object.fromEntries(["x", "y"].map((a) => [a, {
         ticks: { color: text }, grid: { color: grid },
         stacked: config.stacked, beginAtZero: true,
-        ...(config.counts && a === (config.indexAxis === "y" ? "x" : "y") ? { ticks: { color: text, precision: 0 } } : {}) }])),
+        ...(config.counts && a === (config.indexAxis === "y" ? "x" : "y") ? { ticks: { color: text, precision: 0 } } : {}),
+        ...(config.yTicks && a === "y" ? { ticks: { color: text, callback: config.yTicks } } : {}) }])),
     };
     const indexAxis = config.indexAxis;
     charts[id] = new Chart(canvas, {
@@ -273,6 +287,19 @@
     const models = [...byModel.entries()].sort((a, b) => b[1] - a[1]);
     draw("c-models", { type: "bar", indexAxis: "y", legend: false, data: { labels: models.map((m) => m[0]),
       datasets: [{ label: "Agent hours", backgroundColor: PALETTE[3], data: models.map((m) => +m[1].toFixed(2)) }] } });
+
+    // Run lengths per day, in minutes so the axis steps fall on round times;
+    // runs of unknown length are left out. The checkboxes above it are its legend.
+    const durations = days.map((d) => turns.filter((t) => known(t) && day(t.started_at) === d)
+      .map((t) => t.duration_ms / 60000));
+    const shown = [...$("duration-series").querySelectorAll("input:checked")].map((i) => i.value);
+    draw("c-durations", { type: "line", legend: false, yTicks: (v) => v < 60 ? v + "m"
+      : Math.floor(v / 60) + "h" + (v % 60 ? " " + Math.round(v % 60) + "m" : ""), data: { labels: days,
+      datasets: Object.entries(DURATION_SERIES).filter(([k]) => shown.includes(k)).map(([, [label, color, pick]]) => ({
+        label, borderColor: color, backgroundColor: color, spanGaps: true, tension: 0.2,
+        data: durations.map((xs) => pick(xs)) })) },
+      tooltip: { callbacks: { label: (c) => c.dataset.label + ": " + fmtDur(c.parsed.y * 60)
+        + " (" + durations[c.dataIndex].length + " runs)" } } });
 
     const quota = new Map();
     for (const { item, turns: kept } of rows) {
@@ -494,6 +521,9 @@
   }
 
   loadHash();
+  for (const input of $("duration-series").querySelectorAll("input")) {
+    input.style.accentColor = DURATION_SERIES[input.value][1];
+  }
   $("group-by").replaceChildren(...Object.entries(GROUPS).map(([v, t]) =>
     el("option", { value: v, selected: v === group }, t)));
   bindFilters();

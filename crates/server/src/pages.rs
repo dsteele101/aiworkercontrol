@@ -125,7 +125,9 @@ label.check input { width: auto; }
 .chart { position: relative; }
 .chart h3 { margin: 0 0 8px; font-size: 14px; }
 .chart > div { position: relative; height: 240px; }
-.chart.empty > div::after { content: "No data for these filters"; position: absolute; inset: 0;
+.chart > div.series { height: auto; display: flex; gap: 12px; margin-bottom: 6px; }
+.series label.check { margin: 0; font-size: 13px; }
+.chart.empty > div:not(.series)::after { content: "No data for these filters"; position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center; color: var(--muted);
   background: var(--panel); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -527,6 +529,15 @@ pub(crate) fn history(notice: Option<String>) -> Markup {
             (chart("c-tokens", "Tokens per day (as the CLIs count them)"))
             (chart("c-cost", "Cost per day, as the CLIs estimate it"))
             (chart("c-models", "Agent hours by model and effort"))
+            div.panel.chart {
+                h3 { "Run length per day" }
+                div.series #duration-series {
+                    label.check { input type="checkbox" value="mean" checked; "Average" }
+                    label.check { input type="checkbox" value="median" checked; "Median" }
+                    label.check { input type="checkbox" value="p95" checked; "95th percentile" }
+                }
+                div { canvas #c-durations {} }
+            }
             (chart("c-quota", "Plan usage spent, by provider"))
             (chart("c-outcomes", "How runs ended"))
             (chart("c-failures", "Why runs failed"))
