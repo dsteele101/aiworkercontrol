@@ -851,6 +851,14 @@ async fn history_page_loads_its_scripts_from_the_app() {
     assert!(body.contains(r#"src="/static/chart.umd.js""#));
     assert!(body.contains(r#"src="/static/history.js""#));
     assert!(body.contains(r#"href="/history""#));
+    // The run-length chart, with a toggle for each of its lines.
+    assert!(body.contains(r#"id="c-durations""#));
+    for series in ["mean", "median", "p95"] {
+        assert!(
+            body.contains(&format!(r#"value="{series}" checked"#)),
+            "{series}"
+        );
+    }
     assert!(
         !body.contains("https://") && !body.contains("http://cdn"),
         "{body}"
