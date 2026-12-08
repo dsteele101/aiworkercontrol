@@ -139,10 +139,9 @@ impl Supervisor {
         let branch = Project::branch(item);
         git::ensure_worktree(&project.repo, &worktree, &branch).await?;
         let remote_branch = meta.remote_branch.clone().unwrap_or_else(|| branch.clone());
-        if meta.remote_branch.is_some() {
-            let source = git::push_url(&project.repo, &pr.push_remote).await?;
-            git::fast_forward(&worktree, &source, &remote_branch).await?;
-        }
+        // Others may have pushed to the pull request since; build on that.
+        let source = git::push_url(&project.repo, &pr.push_remote).await?;
+        git::fast_forward(&worktree, &source, &remote_branch).await?;
         git::commit_empty(&worktree, "chore: re-run checks").await?;
         git::push_ahead(&worktree, &pr.push_remote, &branch, &remote_branch).await?;
         meta.pushed_head = Some(git::head(&worktree).await?);

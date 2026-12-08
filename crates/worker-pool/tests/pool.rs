@@ -2411,6 +2411,171 @@ async fn a_rework_starts_from_what_the_contributor_pushed_since() {
     );
 }
 
+/// Pushes an empty commit onto `branch` in the `bare` fork, as a maintainer
+/// working on the pull request would, and returns it.
+fn push_as_maintainer(fx: &Fixture, bare: &Path, branch: &str) -> String {
+    let clone = fx.root.join("maintainer");
+    sh(
+        &fx.root,
+        &[
+            "clone",
+            "-q",
+            "-b",
+            branch,
+            &bare.display().to_string(),
+            &clone.display().to_string(),
+        ],
+    );
+    sh(
+        &clone,
+        &[
+            "-c",
+            "user.name=m",
+            "-c",
+            "user.email=m@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "docs: maintainer fixup",
+        ],
+    );
+    sh(&clone, &["push", "-q", "origin", branch]);
+    git_out(&clone, &["rev-parse", "HEAD"])
+}
+
+/// Has the maintainer ask for changes on `head`.
+fn request_changes(fx: &Fixture, head: &str) {
+    fs::write(
+        fx.root.join("bin/gh.view.json"),
+        format!(
+            r#"{{"state":"OPEN","headRefOid":"{head}","reviews":[
+                {{"state":"CHANGES_REQUESTED","author":{{"login":"maint"}},"body":"Rename it.","commit":{{"oid":"{head}"}}}}]}}"#
+        ),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_builds_on_what_a_maintainer_pushed_to_its_branch() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    let bare = with_pull_requests(&mut fx);
+    let (pool, item, _) = reviewed_item(&fx).await;
+    let fixup = push_as_maintainer(&fx, &bare, "ai/good");
+    request_changes(&fx, &fixup);
+
+    pool.check_reviews().await.unwrap();
+    pool.start();
+    let queue = pool.queue().clone();
+    wait_for(&pool, |s| {
+        idle(s)
+            && queue.list(State::InReview).unwrap().len() == 1
+            && pool.meta(State::InReview, &item).unwrap().turns == 2
+    })
+    .await;
+    pool.stop();
+
+    let meta = pool.meta(State::InReview, &item).unwrap();
+    assert_eq!(meta.last_error, None);
+    let worktree = fx.root.join("repo-worktrees/good");
+    assert_eq!(
+        git_out(&worktree, &["log", "--format=%s", "main..HEAD"]),
+        "fix: address review\ndocs: maintainer fixup\nfix: the thing"
+    );
+    // The fixup is still on the pull request: the rework added to it.
+    let pushed = git_out(&bare, &["rev-parse", "ai/good"]);
+    assert_eq!(meta.pushed_head.as_deref(), Some(pushed.as_str()));
+    assert_eq!(
+        git_out(&bare, &["log", "--format=%s", "-3", "ai/good"]),
+        "fix: address review\ndocs: maintainer fixup\nfix: the thing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_whose_branch_diverged_from_the_pull_request_is_held() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    let bare = with_pull_requests(&mut fx);
+    let (pool, item, _) = reviewed_item(&fx).await;
+    let fixup = push_as_maintainer(&fx, &bare, "ai/good");
+    // A commit left in the worktree that never reached the pull request.
+    let worktree = fx.root.join("repo-worktrees/good");
+    sh(
+        &worktree,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "chore: unpushed",
+        ],
+    );
+    request_changes(&fx, &fixup);
+
+    pool.check_reviews().await.unwrap();
+    pool.start();
+    let queue = pool.queue().clone();
+    wait_for(&pool, |s| {
+        idle(s) && queue.list(State::Hold).unwrap().len() == 1
+    })
+    .await;
+    pool.stop();
+
+    let meta = pool.meta(State::Hold, &item).unwrap();
+    let reason = meta.hold_reason.unwrap();
+    assert!(
+        reason.starts_with("its branch cannot be brought up to the pull request's"),
+        "{reason}"
+    );
+    // Nothing was run, and nothing on the pull request was replaced.
+    assert!(!fx.root.join("bin/rework-prompt.txt").exists());
+    assert_eq!(git_out(&bare, &["rev-parse", "ai/good"]), fixup);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fallback_is_not_set_aside_for_a_failure_of_the_repository() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    let bare = with_pull_requests(&mut fx);
+    let (pool, item, head) = reviewed_item(&fx).await;
+    request_changes(&fx, &head);
+    pool.check_reviews().await.unwrap();
+    // The pull request's branch can no longer be fetched, and the rework
+    // falls to a fallback.
+    fs::remove_dir_all(&bare).unwrap();
+    record_claude_usage(&fx, 100);
+    let mut config = fx.config.clone();
+    config.fallbacks = vec![ProviderConfig::new(
+        Provider::Deepseek,
+        Auth::ApiKey { key: "k".into() },
+    )];
+    config.balancing.rework_any_provider = true;
+    let pool = Supervisor::new(pool.queue().clone(), config).unwrap();
+
+    pool.start();
+    let queue = pool.queue().clone();
+    wait_for(&pool, |s| {
+        idle(s) && queue.list(State::Hold).unwrap().len() == 1
+    })
+    .await;
+    pool.stop();
+
+    // The turn counts against the item, which has used its last one, and
+    // Deepseek stays in use.
+    assert!(pool.snapshot().suspended.is_empty());
+    let meta = pool.meta(State::Hold, &item).unwrap();
+    assert_eq!(meta.turns, 2);
+    assert!(
+        meta.last_error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("git fetch")),
+        "{:?}",
+        meta.last_error
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn pull_requests_that_cannot_be_reworked_are_not_imported() {
     let mut fx = fixture(&[], 1);
