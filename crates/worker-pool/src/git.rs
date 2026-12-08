@@ -129,10 +129,38 @@ pub(crate) async fn fast_forward(
     source: &str,
     remote_branch: &str,
 ) -> Result<(), PoolError> {
-    git(worktree, &["fetch", source, remote_branch]).await?;
+    fetch(worktree, source, remote_branch).await?;
+    merge_fetched(worktree).await
+}
+
+/// Fetches `remote_branch` from `source` (a remote or URL) into the
+/// worktree's `FETCH_HEAD`.
+pub(crate) async fn fetch(
+    worktree: &Path,
+    source: &str,
+    remote_branch: &str,
+) -> Result<(), PoolError> {
+    git(worktree, &["fetch", source, remote_branch])
+        .await
+        .map(drop)
+}
+
+/// Fast-forwards the worktree's branch to what was last fetched. Refused
+/// when the branch has commits the fetched one lacks.
+pub(crate) async fn merge_fetched(worktree: &Path) -> Result<(), PoolError> {
     git(worktree, &["merge", "--ff-only", "FETCH_HEAD"])
         .await
         .map(drop)
+}
+
+/// Whether the worktree's `HEAD` is, or descends from, `commit`. A commit
+/// the repository does not have is not contained.
+pub(crate) async fn contains(worktree: &Path, commit: &str) -> Result<bool, PoolError> {
+    let object = format!("{commit}^{{commit}}");
+    Ok(
+        check(worktree, &["rev-parse", "--verify", "--quiet", &object]).await?
+            && check(worktree, &["merge-base", "--is-ancestor", commit, "HEAD"]).await?,
+    )
 }
 
 /// Commits nothing on the worktree's branch, to give it a new head.
@@ -230,7 +258,26 @@ pub(crate) async fn ensure_repo(dir: &Path) -> Result<(), PoolError> {
 }
 
 async fn git(dir: &Path, args: &[&str]) -> Result<String, PoolError> {
-    let output = Command::new("git")
+    let output = run(dir, args).await?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(failed(args, &output))
+    }
+}
+
+/// Runs a git command that answers yes (exit 0) or no (exit 1).
+async fn check(dir: &Path, args: &[&str]) -> Result<bool, PoolError> {
+    let output = run(dir, args).await?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(failed(args, &output)),
+    }
+}
+
+async fn run(dir: &Path, args: &[&str]) -> Result<std::process::Output, PoolError> {
+    Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -239,13 +286,12 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, PoolError> {
         .map_err(|source| PoolError::Spawn {
             program: "git".into(),
             source,
-        })?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        Err(PoolError::Git {
-            args: args.join(" "),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
         })
+}
+
+fn failed(args: &[&str], output: &std::process::Output) -> PoolError {
+    PoolError::Git {
+        args: args.join(" "),
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
     }
 }

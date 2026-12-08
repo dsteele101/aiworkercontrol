@@ -63,6 +63,24 @@ fn cut(text: &str, limit: usize) -> String {
     }
 }
 
+/// Fast-forwards a rework's worktree to its pull request's branch, just
+/// fetched, and checks that it then holds `pushed_head`, the head the
+/// feedback is about. Returns why the rework cannot go ahead, if it cannot:
+/// the branches have diverged, or the head is not on the branch.
+async fn catch_up(worktree: &Path, pushed_head: &str) -> Result<Option<String>, PoolError> {
+    if let Err(e) = git::merge_fetched(worktree).await {
+        return Ok(Some(format!(
+            "its branch cannot be brought up to the pull request's: {e}"
+        )));
+    }
+    if !git::contains(worktree, pushed_head).await? {
+        return Ok(Some(format!(
+            "its branch does not contain the pull request's head {pushed_head}"
+        )));
+    }
+    Ok(None)
+}
+
 /// Whether the run may end without adding a commit. A rework may: the
 /// feedback can be wrong, already addressed, or beyond the branch (a CI
 /// outage), and the agent then rightly changes nothing. It must say so in a
@@ -98,9 +116,17 @@ impl Shared {
                 remote_branch,
             } => {
                 let fresh = git::ensure_worktree(&project.repo, &worktree, &branch).await?;
-                if let (Some(remote_branch), Some(pr)) = (remote_branch, &project.pr) {
+                // The rework adds to what is on the pull request now, which
+                // may include commits others pushed to it since the last run,
+                // such as a maintainer's fixup or an update from the base.
+                if let Some(pr) = &project.pr {
                     let source = git::push_url(&project.repo, &pr.push_remote).await?;
-                    git::fast_forward(&worktree, &source, remote_branch).await?;
+                    let pr_branch = remote_branch.as_deref().unwrap_or(&branch);
+                    git::fetch(&worktree, &source, pr_branch).await?;
+                    if let Some(reason) = catch_up(&worktree, pushed_head).await? {
+                        let report = format!("# {item}\n\n- Not reworked: {reason}\n");
+                        return Ok(Finish::Hold { report, reason });
+                    }
                 }
                 let prompt =
                     prompt::build_rework(project, item, &body, pr_url, feedback, *reassess)?;
@@ -208,13 +234,12 @@ impl Shared {
                 remote_branch,
                 ..
             } => {
-                let pushed = match remote_branch {
-                    Some(remote_branch) => {
-                        git::push_ahead(&worktree, &pr.push_remote, &branch, remote_branch).await
-                    }
-                    None => git::push(&worktree, &pr.push_remote, &branch).await,
-                };
-                pushed.map(|()| (pr_url.clone(), None))
+                // Never replace the branch under review: others may have
+                // pushed to it since the rework caught up with it.
+                let pr_branch = remote_branch.as_deref().unwrap_or(&branch);
+                git::push_ahead(&worktree, &pr.push_remote, &branch, pr_branch)
+                    .await
+                    .map(|()| (pr_url.clone(), None))
             }
         };
         Ok(match published {

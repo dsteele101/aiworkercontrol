@@ -235,12 +235,14 @@ impl Shared {
         let mut refunded = false;
         if let Err((turn, e)) = &outcome {
             let reason = e.to_string();
-            // A failing fallback is set aside, and its run is not held
+            // A fallback that fails is set aside, and its run is not held
             // against the item: the item only ran there because the active
             // provider was stopped. Nor is a run stopped for its provider's
-            // limit: that is no fault of the item's.
+            // limit: that is no fault of the item's. A failure of the item's
+            // repository or of the pool says nothing about the provider; it
+            // counts against the item, as it would on the active provider.
             let halted = matches!(e, PoolError::ProviderLimit(_));
-            let refund = (fallback || halted) && turn.is_some();
+            let refund = (halted || (fallback && provider_at_fault(e))) && turn.is_some();
             refunded = refund;
             if refund && !halted {
                 self.suspend(provider, &reason);
@@ -485,6 +487,19 @@ struct TurnFacts {
 
 fn trace_stalled(trace: &Mutex<Trace>) -> bool {
     trace.lock().unwrap_or_else(PoisonError::into_inner).stalled
+}
+
+/// Whether a turn that failed with `error` failed because of the provider
+/// that ran it: its agent failed or committed nothing, or its CLI could not
+/// be set up or started.
+fn provider_at_fault(error: &PoolError) -> bool {
+    matches!(
+        error,
+        PoolError::AgentFailed(_)
+            | PoolError::NoCommits(_)
+            | PoolError::Spawn { .. }
+            | PoolError::Config(_)
+    )
 }
 
 /// A coarse category for a failed turn, for grouping in the history.
