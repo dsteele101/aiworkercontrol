@@ -649,10 +649,12 @@ impl ProviderConfig {
 }
 
 impl ProviderConfig {
-    /// `kilo run` works in its current directory, the worktree. `--auto`
-    /// approves what its settings allow; without it a headless run rejects
-    /// every permission request and fails.
+    /// `kilo run` works in the directory `PWD` names, not its cwd, so `PWD`
+    /// is set to the worktree; the inherited one names the server's
+    /// directory. `--auto` approves what its settings allow; without it a
+    /// headless run rejects every permission request and fails.
     fn kilo(&self, run: &mut Invocation, job: &Job<'_>) {
+        run.set_env("PWD", job.workdir.to_string_lossy());
         run.arg("run").arg("--auto").arg("--format").arg("json");
         if let Some(model) = non_empty(&self.model) {
             run.arg("--model").arg(model);
@@ -745,6 +747,7 @@ mod tests {
             ]
         );
         assert_eq!(run.env_value("KILO_API_KEY"), Some("k"));
+        assert_eq!(run.env_value("PWD"), Some("/wt"));
         assert_eq!(config.options().len(), 1);
         config.alternatives.push(ModelOption {
             model: Some("openai/gpt-5".into()),
