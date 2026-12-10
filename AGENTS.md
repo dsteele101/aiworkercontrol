@@ -14,7 +14,7 @@ dashboard shows worker progress and holds the settings.
 | `work/usage.json` | Each provider's latest reported plan usage (git-ignored) |
 | `work/suggestions/<project>.json` | Suggested improvements to a project's agent instructions, and every version of its notes file (git-ignored) |
 | `work/history.jsonl` | Append-only ledger of every agent run and item event (git-ignored) |
-| `spec/<project>/` | Per-project spec files handed to the agents, including `AGENT-NOTES.md`, the suggestions the user accepted |
+| `spec/<project>/` | Per-project spec files handed to the agents, including `AGENT-NOTES.md`, the suggestions the user accepted (git-ignored) |
 | `worktrees/` | Per-item git worktrees of target repos (git-ignored) |
 | `aiworkercontrol.toml` | Runtime settings, including API keys (git-ignored) |
 
