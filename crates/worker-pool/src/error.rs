@@ -138,6 +138,10 @@ pub enum PoolError {
     /// The agent finished without committing anything on its branch.
     #[error("agent finished without committing to {0}")]
     NoCommits(String),
+    /// Others pushed to the pull request's branch during a rework, and the
+    /// rework's commits conflict with theirs.
+    #[error("{0} gained commits during the run that conflict with the rework's")]
+    PushConflict(String),
     /// The project has no suggestion with this number.
     #[error("there is no suggestion {0}")]
     NoSuggestion(u32),
