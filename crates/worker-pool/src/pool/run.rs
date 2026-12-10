@@ -81,6 +81,34 @@ async fn catch_up(worktree: &Path, pushed_head: &str) -> Result<Option<String>, 
     Ok(None)
 }
 
+/// Pushes a rework to `pr_branch`, the pull request's branch, without
+/// replacing anything on it. When others pushed to it during the run, the
+/// rework's commits are replayed on top of theirs and pushed again; when
+/// they conflict, nothing is pushed. Returns whether the commits were
+/// replayed, which gives them new hashes.
+async fn push_rework(
+    repo: &Path,
+    pr: &PullRequests,
+    worktree: &Path,
+    branch: &str,
+    pr_branch: &str,
+) -> Result<bool, PoolError> {
+    let Err(rejected) = git::push_ahead(worktree, &pr.push_remote, branch, pr_branch).await else {
+        return Ok(false);
+    };
+    let source = git::push_url(repo, &pr.push_remote).await?;
+    git::fetch(worktree, &source, pr_branch).await?;
+    // The branch did not move: the push failed for some other reason.
+    if git::contains(worktree, "FETCH_HEAD").await? {
+        return Err(rejected);
+    }
+    if !git::rebase_onto_fetched(worktree).await? {
+        return Err(PoolError::PushConflict(pr_branch.to_string()));
+    }
+    git::push_ahead(worktree, &pr.push_remote, branch, pr_branch).await?;
+    Ok(true)
+}
+
 /// Whether the run may end without adding a commit. A rework may: the
 /// feedback can be wrong, already addressed, or beyond the branch (a CI
 /// outage), and the agent then rightly changes nothing. It must say so in a
@@ -205,22 +233,26 @@ impl Shared {
                  minutes waiting on something that never ended, and was stopped"
             );
         }
-        let mut tail = String::from("\n## Commits\n\n");
-        for commit in &commits {
-            let _ = writeln!(tail, "- {commit}");
-        }
-        if let Some(summary) = outcome.summary() {
-            let heading = match kind {
-                Kind::New => "Agent summary",
-                Kind::Rework { .. } => "Agent summary (rework)",
-            };
-            let _ = write!(tail, "\n## {heading}\n\n{}\n", summary.trim());
-        }
+        let tail = |commits: &[String]| {
+            let mut tail = String::from("\n## Commits\n\n");
+            for commit in commits {
+                let _ = writeln!(tail, "- {commit}");
+            }
+            if let Some(summary) = outcome.summary() {
+                let heading = match kind {
+                    Kind::New => "Agent summary",
+                    Kind::Rework { .. } => "Agent summary (rework)",
+                };
+                let _ = write!(tail, "\n## {heading}\n\n{}\n", summary.trim());
+            }
+            tail
+        };
 
         let Some(pr) = &project.pr else {
-            report.push_str(&tail);
+            report.push_str(&tail(&commits));
             return Ok(Finish::Close { report });
         };
+        let mut commits = commits;
         let published = match kind {
             Kind::New => {
                 self.publish(
@@ -237,15 +269,21 @@ impl Shared {
                 // Never replace the branch under review: others may have
                 // pushed to it since the rework caught up with it.
                 let pr_branch = remote_branch.as_deref().unwrap_or(&branch);
-                git::push_ahead(&worktree, &pr.push_remote, &branch, pr_branch)
-                    .await
-                    .map(|()| (pr_url.clone(), None))
+                match push_rework(&project.repo, pr, &worktree, &branch, pr_branch).await {
+                    Ok(replayed) => {
+                        if replayed {
+                            commits = git::commits_since(&worktree, &project.base_ref).await?;
+                        }
+                        Ok((pr_url.clone(), None))
+                    }
+                    Err(e) => Err(e),
+                }
             }
         };
         Ok(match published {
             Ok((pr_url, pr_title)) => {
                 let _ = writeln!(report, "{PR_LINE}{pr_url}");
-                report.push_str(&tail);
+                report.push_str(&tail(&commits));
                 let head = git::head(&worktree).await?;
                 Finish::Review {
                     report,
@@ -257,7 +295,7 @@ impl Shared {
             Err(e) => {
                 let reason = format!("its work is committed, but was not published: {e}");
                 let _ = writeln!(report, "- Not published: {e}");
-                report.push_str(&tail);
+                report.push_str(&tail(&commits));
                 Finish::Hold { report, reason }
             }
         })

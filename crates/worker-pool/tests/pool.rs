@@ -91,6 +91,7 @@ case "$prompt" in
       echo '{"type":"result","is_error":false,"result":"Nothing left to change"}'
       exit 0 ;;
     esac
+    if [ -f "$(dirname "$0")/during-rework.sh" ]; then sh "$(dirname "$0")/during-rework.sh" >&2; fi
     echo reviewed >> fixed.txt
     git add fixed.txt
     git -c user.name=t -c user.email=t@example.com commit -qm "fix: address review" >&2
@@ -2533,6 +2534,114 @@ async fn a_rework_whose_branch_diverged_from_the_pull_request_is_held() {
     // Nothing was run, and nothing on the pull request was replaced.
     assert!(!fx.root.join("bin/rework-prompt.txt").exists());
     assert_eq!(git_out(&bare, &["rev-parse", "ai/good"]), fixup);
+}
+
+/// Has a maintainer push a commit onto `ai/good` in the `bare` fork while
+/// the next rework's agent is running. With `line`, the commit appends it to
+/// `fixed.txt`, the file the rework changes; without, it is empty.
+fn push_during_rework(fx: &Fixture, bare: &Path, line: Option<&str>) {
+    let clone = fx.root.join("maintainer");
+    let change = line.map_or(String::new(), |line| {
+        format!("echo {line} >> fixed.txt\ngit add fixed.txt\n")
+    });
+    fs::write(
+        fx.root.join("bin/during-rework.sh"),
+        format!(
+            "set -e\n\
+             git clone -q -b ai/good {bare} {clone}\n\
+             cd {clone}\n\
+             {change}\
+             git -c user.name=m -c user.email=m@example.com commit -q --allow-empty -m 'docs: maintainer fixup'\n\
+             git push -q origin ai/good\n",
+            bare = bare.display(),
+            clone = clone.display(),
+        ),
+    )
+    .unwrap();
+}
+
+/// Gives the target repository a committer, which replaying a rework's
+/// commits needs.
+fn with_committer(fx: &Fixture) {
+    let repo = fx.root.join("repo");
+    sh(&repo, &["config", "user.name", "t"]);
+    sh(&repo, &["config", "user.email", "t@example.com"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_is_replayed_onto_what_a_maintainer_pushed_during_it() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    let bare = with_pull_requests(&mut fx);
+    with_committer(&fx);
+    let (pool, item, head) = reviewed_item(&fx).await;
+    request_changes(&fx, &head);
+    push_during_rework(&fx, &bare, None);
+
+    pool.check_reviews().await.unwrap();
+    pool.start();
+    let queue = pool.queue().clone();
+    wait_for(&pool, |s| {
+        idle(s)
+            && queue.list(State::InReview).unwrap().len() == 1
+            && pool.meta(State::InReview, &item).unwrap().turns == 2
+    })
+    .await;
+    pool.stop();
+
+    let meta = pool.meta(State::InReview, &item).unwrap();
+    assert_eq!(meta.hold_reason, None);
+    // The rework went on top of the maintainer's commit, which stays.
+    let pushed = git_out(&bare, &["rev-parse", "ai/good"]);
+    assert_eq!(meta.pushed_head.as_deref(), Some(pushed.as_str()));
+    assert_eq!(
+        git_out(&bare, &["log", "--format=%s", "-3", "ai/good"]),
+        "fix: address review\ndocs: maintainer fixup\nfix: the thing"
+    );
+    // The report lists the rework's commit as it was pushed.
+    let result = fs::read_to_string(fx.root.join("work/inreview/demo/good.result.md")).unwrap();
+    let short = git_out(&bare, &["rev-parse", "--short", "ai/good"]);
+    assert!(
+        result.contains(&format!("- {short} fix: address review")),
+        "{result}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_that_conflicts_with_a_push_made_during_it_is_held() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    let bare = with_pull_requests(&mut fx);
+    with_committer(&fx);
+    let (pool, item, head) = reviewed_item(&fx).await;
+    request_changes(&fx, &head);
+    push_during_rework(&fx, &bare, Some("maintained"));
+
+    pool.check_reviews().await.unwrap();
+    pool.start();
+    let queue = pool.queue().clone();
+    wait_for(&pool, |s| {
+        idle(s) && queue.list(State::Hold).unwrap().len() == 1
+    })
+    .await;
+    pool.stop();
+
+    let meta = pool.meta(State::Hold, &item).unwrap();
+    let reason = meta.hold_reason.unwrap();
+    assert!(
+        reason.contains("ai/good gained commits during the run that conflict"),
+        "{reason}"
+    );
+    // The maintainer's commit was not replaced, and the worktree is left
+    // with the rework's commit, not mid-rebase.
+    assert_eq!(
+        git_out(&bare, &["log", "--format=%s", "-1", "ai/good"]),
+        "docs: maintainer fixup"
+    );
+    let worktree = fx.root.join("repo-worktrees/good");
+    assert_eq!(
+        git_out(&worktree, &["log", "--format=%s", "-1"]),
+        "fix: address review"
+    );
+    assert_eq!(git_out(&worktree, &["status", "--porcelain"]), "");
 }
 
 #[tokio::test(flavor = "multi_thread")]

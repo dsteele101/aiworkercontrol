@@ -153,6 +153,20 @@ pub(crate) async fn merge_fetched(worktree: &Path) -> Result<(), PoolError> {
         .map(drop)
 }
 
+/// Replays the worktree's own commits on top of what was last fetched.
+/// Returns `false`, leaving the branch as it was, when they conflict.
+pub(crate) async fn rebase_onto_fetched(worktree: &Path) -> Result<bool, PoolError> {
+    if run(worktree, &["rebase", "FETCH_HEAD"])
+        .await?
+        .status
+        .success()
+    {
+        return Ok(true);
+    }
+    git(worktree, &["rebase", "--abort"]).await?;
+    Ok(false)
+}
+
 /// Whether the worktree's `HEAD` is, or descends from, `commit`. A commit
 /// the repository does not have is not contained.
 pub(crate) async fn contains(worktree: &Path, commit: &str) -> Result<bool, PoolError> {
