@@ -56,7 +56,7 @@ pub(super) enum Finish {
 }
 
 /// `text` cut to at most `limit` characters, marked when anything was left out.
-fn cut(text: &str, limit: usize) -> String {
+pub(super) fn cut(text: &str, limit: usize) -> String {
     match text.char_indices().nth(limit) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_string(),

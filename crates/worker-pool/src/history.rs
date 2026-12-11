@@ -26,6 +26,9 @@ const HISTORY_FILE: &str = "history.jsonl";
 /// The most characters of an agent's reassessment kept in the ledger.
 pub const REASSESSMENT_LIMIT: usize = 8000;
 
+/// The most characters of a rework's feedback kept in the ledger.
+pub const FEEDBACK_LIMIT: usize = 20_000;
+
 /// Why an agent was run on an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,6 +71,10 @@ pub struct TurnRecord {
     /// `comments`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feedback: Vec<String>,
+    /// For a rework, the feedback it was given, as the prompt quoted it. Cut
+    /// to [`FEEDBACK_LIMIT`] characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback_text: Option<String>,
     /// Whether the rework was asked to reassess all the pull request's
     /// feedback first, as set by the reassess-after-turns setting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

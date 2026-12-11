@@ -203,6 +203,7 @@ fn plan(item: &WorkItem, facts: &Facts, known: &[&Entry]) -> Vec<Entry> {
                 TurnReason::Retry
             },
             feedback: Vec::new(),
+            feedback_text: None,
             reassessed: false,
             reassessment: None,
             provider,

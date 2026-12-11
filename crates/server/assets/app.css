@@ -386,9 +386,20 @@ dl.kv { margin: 0; }
   font-size: 12px; line-height: 1.6; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
 .term .p { color: #7dd3fc; user-select: none; }
 .runs { list-style: none; margin: 0; padding: 0; font-size: 12.5px; }
-.runs li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--border); }
+.runs li { padding: 6px 0; border-top: 1px solid var(--border); }
 .runs li:first-child { border-top: 0; }
+.runs .row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; }
 .runs .n { font-weight: 650; font-variant-numeric: tabular-nums; }
+/* A rework's row opens to show the feedback it was given. */
+.runs summary.row { cursor: pointer; list-style: none; border-radius: 6px; }
+.runs summary.row::-webkit-details-marker { display: none; }
+.runs summary.row:hover { background: var(--raise); }
+.runs summary.row .n::before { content: "+"; display: inline-block; width: 1.1em; color: var(--accent); font-weight: 700; }
+.runs details[open] > summary.row .n::before { content: "−"; }
+.runs .fb { margin-top: 8px; }
+.runs .fb p { margin: 0; }
+.runs .fb h4 { margin: 0 0 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.runs .fb .term { max-height: 320px; }
 
 /* ---------- Usage page ---------- */
 .usage { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
