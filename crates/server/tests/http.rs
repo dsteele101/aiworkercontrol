@@ -77,18 +77,19 @@ async fn dashboard_renders() {
     let (status, body) = app.get("/").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("Workers"));
-    assert!(body.contains("Stopped"));
+    assert!(body.contains(r#"action="/start""#), "{body}");
     assert!(
         body.contains(r#"<noscript><meta http-equiv="refresh" content="2"></noscript>"#),
         "{body}"
     );
-    for id in ["status", "usage", "workers", "queue"] {
+    for id in ["status", "usage", "queue"] {
         assert!(
             body.contains(&format!(r#"<div id="{id}" data-live>"#)),
             "{id}"
         );
     }
-    assert!(body.contains(r#"location.pathname + "?live=1""#));
+    assert!(body.contains(r#"<body data-refresh>"#), "{body}");
+    assert!(body.contains(r#"src="/static/app.js""#), "{body}");
     assert!(body.contains(r#"href="/work""#), "{body}");
     assert!(
         !body.contains(r#"action="/import""#),
@@ -97,7 +98,7 @@ async fn dashboard_renders() {
 
     // The settings page has nothing live.
     let (_, settings) = app.get("/settings").await;
-    assert!(!settings.contains("data-live") && !settings.contains("<script>"));
+    assert!(!settings.contains("data-live") && !settings.contains("data-refresh"));
 }
 
 #[tokio::test]
@@ -150,9 +151,9 @@ async fn live_refresh_leaves_notices_for_the_next_page() {
 }
 
 #[tokio::test]
-async fn dashboard_shows_recorded_plan_usage() {
+async fn usage_page_shows_recorded_plan_usage() {
     let app = app();
-    let (_, body) = app.get("/").await;
+    let (_, body) = app.get("/usage").await;
     assert!(body.contains("Unreported"), "{body}");
 
     // A window that resets far in the future, and one that already has.
@@ -165,7 +166,12 @@ async fn dashboard_shows_recorded_plan_usage() {
         state: AppState::new(app.dir.path(), PORT).unwrap(),
         ..app
     };
-    let (_, body) = app.get("/").await;
+    let (_, dashboard) = app.get("/").await;
+    assert!(
+        dashboard.contains("<b>64%</b>"),
+        "the usage strip: {dashboard}"
+    );
+    let (_, body) = app.get("/usage").await;
     assert!(
         body.contains(r#"<strong class="warn">64%</strong>"#),
         "{body}"
@@ -205,7 +211,7 @@ async fn stop_level_offers_an_override() {
         state: AppState::new(app.dir.path(), PORT).unwrap(),
         ..app
     };
-    let (_, body) = app.get("/").await;
+    let (_, body) = app.get("/usage").await;
     assert!(
         body.contains(r#"<strong class="bad">86%</strong>"#),
         "{body}"
@@ -219,7 +225,7 @@ async fn stop_level_offers_an_override() {
         app.state.pool().snapshot().overridden,
         vec![Provider::Anthropic]
     );
-    let (_, body) = app.get("/").await;
+    let (_, body) = app.get("/usage").await;
     assert!(body.contains("overridden until the window resets"));
 }
 
@@ -240,7 +246,7 @@ async fn the_week_has_its_own_stop_level() {
         state: AppState::new(app.dir.path(), PORT).unwrap(),
         ..app
     };
-    let (_, body) = app.get("/").await;
+    let (_, body) = app.get("/usage").await;
     assert!(body.contains("Stopped at the 60% week level"), "{body}");
 }
 
@@ -1123,29 +1129,37 @@ fn write_items(app: &App, state: &str, prefix: &str, count: usize) {
 }
 
 #[tokio::test]
-async fn a_long_lane_keeps_its_overflow_behind_a_more_tile() {
+async fn a_long_group_keeps_its_overflow_behind_a_more_row() {
     let app = app();
-    write_items(&app, "open", "item", 5);
+    // Items of a project that is set up are on track, not in need of attention.
+    fs::create_dir_all(app.dir.path().join("spec/demo")).unwrap();
+    fs::create_dir_all(app.dir.path().join("repo/.git")).unwrap();
+    app.post(
+        "/settings/projects",
+        "name=demo&spec_dir=spec/demo&repo=repo",
+    )
+    .await;
+    write_items(&app, "open", "item", 10);
     let (_, page) = app.get("/").await;
     assert!(page.contains("+3 more"), "{page}");
-    assert_eq!(page.matches(r#" extra" style="#).count(), 3, "{page}");
-    assert!(page.contains(r#"for="exp-open""#), "{page}");
+    assert_eq!(page.matches(r#" extra" data-text="#).count(), 3, "{page}");
+    assert!(page.contains(r#"for="m-open""#), "{page}");
 
-    write_items(&app, "closed", "done", 3);
+    write_items(&app, "closed", "done", 8);
     let (_, page) = app.get("/").await;
     assert!(
-        !page.contains(r#"for="exp-closed""#),
-        "three fit in a lane: {page}"
+        !page.contains(r#"<label class="rmore rm" for="m-closed""#),
+        "eight fit in a group: {page}"
     );
 }
 
 #[tokio::test]
 async fn held_items_are_never_tucked_away() {
     let app = app();
-    write_items(&app, "hold", "stuck", 6);
+    write_items(&app, "hold", "stuck", 12);
     let (_, page) = app.get("/").await;
-    assert!(!page.contains(r#"for="exp-hold""#), "{page}");
-    assert!(page.contains(r#"class="kcard card p-demo attn""#), "{page}");
+    assert!(!page.contains(r#"class="rmore rm""#), "{page}");
+    assert!(page.contains(r#"class="qrow p-demo attn""#), "{page}");
     assert!(page.contains(r#"id="qa""#), "the attention filter: {page}");
 }
 
