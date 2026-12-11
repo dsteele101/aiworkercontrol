@@ -591,6 +591,24 @@ async fn projects_are_validated() {
     );
     app.post(
         "/settings/projects",
+        "name=demo&spec_dir=spec/demo&repo=repo&env=RUSTFLAGS%3D-C+link-arg%3D-fuse-ld%3Dmold%0D%0A%0D%0A+A_1+%3D+x%3Dy+",
+    )
+    .await;
+    let env = app.saved().projects[0].env.clone();
+    assert_eq!(env["RUSTFLAGS"], "-C link-arg=-fuse-ld=mold");
+    assert_eq!(env["A_1"], "x=y");
+    assert_eq!(env.len(), 2);
+    // A line that is not NAME=value is rejected, keeping the last settings.
+    app.post(
+        "/settings/projects",
+        "name=demo&spec_dir=spec/demo&repo=repo&env=no-equals",
+    )
+    .await;
+    assert_eq!(app.saved().projects[0].env, env);
+    let (_, page) = app.get("/settings").await;
+    assert!(page.contains("must be NAME=value"), "{page}");
+    app.post(
+        "/settings/projects",
         "name=demo&spec_dir=spec/demo&repo=repo&build_jobs=8",
     )
     .await;
