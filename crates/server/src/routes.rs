@@ -35,6 +35,7 @@ pub(crate) const MAX_ISSUE_BATCH: u32 = 100;
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(dashboard))
+        .route("/usage", get(usage_page))
         .route("/history", get(history_page))
         .route("/history.json", get(history_json))
         .route("/static/{name}", get(static_file))
@@ -89,6 +90,9 @@ struct DashboardQuery {
     /// for the next page the user opens.
     #[serde(default)]
     live: Option<String>,
+    /// The item open in the dashboard's inspector.
+    #[serde(default)]
+    item: Option<String>,
 }
 
 async fn dashboard(State(app): State<AppState>, Query(q): Query<DashboardQuery>) -> Html<String> {
@@ -97,7 +101,16 @@ async fn dashboard(State(app): State<AppState>, Query(q): Query<DashboardQuery>)
     } else {
         app.take_notice()
     };
-    Html(pages::dashboard(&app, notice).into_string())
+    Html(pages::dashboard(&app, notice, q.item.as_deref(), q.live.is_some()).into_string())
+}
+
+async fn usage_page(State(app): State<AppState>, Query(q): Query<DashboardQuery>) -> Html<String> {
+    let notice = if q.live.is_some() {
+        None
+    } else {
+        app.take_notice()
+    };
+    Html(pages::usage(&app, notice).into_string())
 }
 
 async fn settings_page(State(app): State<AppState>) -> Html<String> {
@@ -149,13 +162,16 @@ async fn history_json(State(app): State<AppState>) -> Response {
     }
 }
 
-/// The scripts of the history page and the provider logos, compiled in so
-/// they work offline.
+/// The stylesheet, the pages' scripts and the provider logos, compiled in
+/// so they work offline.
 async fn static_file(Path(name): Path<String>) -> Response {
     const JS: &str = "text/javascript; charset=utf-8";
+    const CSS: &str = "text/css; charset=utf-8";
     const SVG: &str = "image/svg+xml";
     const PNG: &str = "image/png";
     let (body, kind): (&'static [u8], &str) = match name.as_str() {
+        "app.css" => (include_bytes!("../assets/app.css"), CSS),
+        "app.js" => (include_bytes!("../assets/app.js"), JS),
         "chart.umd.js" => (include_bytes!("../assets/chart.umd.js"), JS),
         "history.js" => (include_bytes!("../assets/history.js"), JS),
         "fallbacks.js" => (include_bytes!("../assets/fallbacks.js"), JS),

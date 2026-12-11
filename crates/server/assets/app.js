@@ -1,0 +1,255 @@
+// AI Worker Control: the sidebar, the theme, the live refresh and the
+// dashboard's inspector and filters. Every page works without it; this
+// only makes them nicer to use.
+(() => {
+  const root = document.documentElement;
+  const store = {
+    get(key) { try { return localStorage.getItem(key); } catch (_) { return null; } },
+    set(key, value) {
+      try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch (_) { /* private mode */ }
+    },
+  };
+  const session = {
+    get(key) { try { return JSON.parse(sessionStorage.getItem(key)); } catch (_) { return null; } },
+    set(key, value) { try { sessionStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* private mode */ } },
+  };
+
+  // ---------- Sidebar and theme ----------
+  function toggleTheme() {
+    const dark = root.dataset.theme
+      ? root.dataset.theme === "dark"
+      : matchMedia("(prefers-color-scheme: dark)").matches;
+    root.dataset.theme = dark ? "light" : "dark";
+    store.set("theme", root.dataset.theme);
+    // The history charts take their colors when drawn.
+    if (window.Chart) location.reload();
+  }
+
+  document.addEventListener("click", (e) => {
+    const button = e.target.closest("[data-action]");
+    if (button) {
+      const action = button.dataset.action;
+      if (action === "nav") {
+        // Narrow windows slide the sidebar over the page; wide ones shrink
+        // it to an icon rail, and remember that.
+        if (matchMedia("(max-width: 860px)").matches) {
+          root.classList.toggle("nav-open");
+        } else {
+          store.set("nav", root.classList.toggle("nav-collapsed") ? "collapsed" : null);
+        }
+      } else if (action === "theme") {
+        toggleTheme();
+      }
+      return;
+    }
+    // A click outside the slide-over sidebar closes it.
+    if (root.classList.contains("nav-open") && !e.target.closest(".side")) {
+      root.classList.remove("nav-open");
+    }
+    // A click outside an open menu closes it, so only one is open.
+    for (const menu of document.querySelectorAll("details.menu[open]")) {
+      if (!menu.contains(e.target)) menu.removeAttribute("open");
+    }
+  });
+
+  // ---------- Dashboard: filters ----------
+  const search = document.getElementById("q");
+  const toggles = () => document.querySelectorAll(".qwrap input.t");
+
+  function applySearch() {
+    if (!search) return;
+    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    for (const row of document.querySelectorAll(".qrow")) {
+      const text = row.dataset.text || "";
+      row.classList.toggle("nomatch", !words.every((w) => text.includes(w)));
+    }
+  }
+
+  function projectLabel() {
+    const label = document.getElementById("pf-label");
+    if (!label) return;
+    const chosen = [...document.querySelectorAll(".qwrap input.pf:checked")].map((i) => i.dataset.name);
+    label.textContent = chosen.length === 0 ? "All" : chosen.length === 1 ? chosen[0] : `${chosen.length} projects`;
+  }
+
+  // The toggles live outside the refreshed section, but a form post reloads
+  // the page; keep them for the tab's session so they survive it.
+  const saved = session.get("toggles") || {};
+  for (const input of toggles()) {
+    if (input.id in saved) input.checked = saved[input.id];
+  }
+  document.addEventListener("change", (e) => {
+    if (!e.target.matches(".qwrap input.t")) return;
+    const state = {};
+    for (const input of toggles()) state[input.id] = input.checked;
+    session.set("toggles", state);
+    projectLabel();
+  });
+  projectLabel();
+
+  // Flips a toggle as its label would, but without the label focusing the
+  // hidden checkbox, which scrolls the page up to where it sits.
+  function flip(input) {
+    input.checked = !input.checked;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  // Flips a toggle that shows or hides part of `box`, easing the box's
+  // height between the two. When it shrinks, what is leaving stays in view
+  // until the box has closed over it; when it grows, the rows that `fresh`
+  // matches fade in.
+  function flipAnimated(input, box, fresh) {
+    const from = box.getBoundingClientRect().height;
+    flip(input);
+    const to = box.getBoundingClientRect().height;
+    if (from === to || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const shrinking = to < from;
+    if (shrinking) input.checked = !input.checked;
+    box.dataset.animating = "";
+    if (!shrinking) for (const row of box.querySelectorAll(fresh)) row.classList.add("fresh");
+    Object.assign(box.style, { height: `${from}px`, overflow: "hidden" });
+    box.getBoundingClientRect();
+    Object.assign(box.style, { transition: "height .26s cubic-bezier(.2, .8, .2, 1)", height: `${to}px` });
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      if (shrinking) input.checked = !input.checked;
+      box.removeAttribute("style");
+      for (const row of box.querySelectorAll(".fresh")) row.classList.remove("fresh");
+      delete box.dataset.animating;
+    };
+    box.addEventListener("transitionend", done, { once: true });
+    setTimeout(done, 400);
+  }
+
+  document.addEventListener("click", (e) => {
+    const label = e.target.closest("label[for]");
+    const input = label && document.getElementById(label.htmlFor);
+    if (!input || !input.matches(".qwrap input.t")) return;
+    e.preventDefault();
+    // "More" and "Show fewer" (m-), and a group's header (g-), resize
+    // their group's rows.
+    const group = /^[mg]-(.+)$/.exec(input.id);
+    const box = group && document.querySelector(`#grp-${group[1]} .rows`);
+    if (box) flipAnimated(input, box, group[0].startsWith("m-") ? ".extra" : ".qrow"); else flip(input);
+  });
+
+  if (search) {
+    search.value = sessionStorage.getItem("search") || "";
+    search.addEventListener("input", () => {
+      try { sessionStorage.setItem("search", search.value); } catch (_) { /* private mode */ }
+      applySearch();
+    });
+    applySearch();
+  }
+
+  // ---------- Dashboard: the inspector ----------
+  function markSelected() {
+    const item = new URLSearchParams(location.search).get("item");
+    for (const row of document.querySelectorAll(".qrow")) {
+      const link = row.querySelector("a.open");
+      const rowItem = link && new URL(link.href).searchParams.get("item");
+      row.classList.toggle("sel", item != null && rowItem === item);
+    }
+  }
+
+  // Slides the drawer out, then empties it.
+  function close(inspector) {
+    if (!inspector.classList.contains("open")) return;
+    const done = () => {
+      inspector.classList.remove("open", "closing", "swap");
+      inspector.replaceChildren();
+    };
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return done();
+    inspector.classList.add("closing");
+    inspector.addEventListener("animationend", done, { once: true });
+    // In case the animation never runs, such as in a hidden tab.
+    setTimeout(done, 400);
+  }
+
+  async function inspect(href, push) {
+    const inspector = document.getElementById("inspector");
+    if (!inspector) return false;
+    const url = new URL(href, location.href);
+    if (!url.searchParams.get("item")) {
+      close(inspector);
+    } else {
+      let doc;
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) return false;
+        doc = new DOMParser().parseFromString(await res.text(), "text/html");
+      } catch (_) {
+        return false;
+      }
+      const next = doc.getElementById("inspector");
+      if (!next) return false;
+      if (inspector.matches(".open:not(.closing)")) next.classList.add("swap");
+      inspector.replaceWith(next);
+    }
+    if (push) history.pushState(null, "", url.pathname + url.search);
+    markSelected();
+    return true;
+  }
+
+  document.addEventListener("click", async (e) => {
+    const link = e.target.closest("a[data-inspect]");
+    if (!link || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    if (!document.getElementById("inspector")) return;
+    e.preventDefault();
+    // Clicking the item already open closes it.
+    const item = new URL(link.href).searchParams.get("item");
+    const open = document.querySelector(".inspector.open:not(.closing)");
+    if (item && open && item === new URLSearchParams(location.search).get("item")) {
+      inspect("/", true);
+      return;
+    }
+    if (!(await inspect(link.href, true))) location.href = link.href;
+  });
+  document.addEventListener("keydown", (e) => {
+    const open = document.querySelector(".inspector.open");
+    const typing = e.target instanceof Element && e.target.matches("input, select, textarea");
+    if (e.key === "Escape" && open && !typing) inspect("/", true);
+  });
+  window.addEventListener("popstate", () => {
+    if (document.getElementById("inspector")) inspect(location.href, false);
+  });
+
+  // ---------- Live refresh ----------
+  // Every two seconds while the tab is visible, fetches the page again and
+  // swaps in each data-live section whose content changed. A section is left
+  // alone while a field in it has focus or a menu in it is open, so nothing
+  // is replaced under the user's hands.
+  if (document.body.hasAttribute("data-refresh")) {
+    async function refresh() {
+      if (document.hidden) return;
+      const url = new URL(location.href);
+      url.searchParams.set("live", "1");
+      let doc;
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) return;
+        doc = new DOMParser().parseFromString(await res.text(), "text/html");
+      } catch (_) {
+        return;
+      }
+      for (const section of document.querySelectorAll("[data-live]")) {
+        const next = doc.getElementById(section.id);
+        const busy = section.querySelector("details[open], [data-animating]") ||
+          (section.contains(document.activeElement) &&
+            document.activeElement.matches("input, select, textarea"));
+        // Compared with what the server last sent, since the filters mark
+        // rows here.
+        if (next && !busy && next.innerHTML !== (section.served ?? section.innerHTML)) {
+          section.innerHTML = next.innerHTML;
+          section.served = next.innerHTML;
+        }
+      }
+      applySearch();
+      markSelected();
+    }
+    setInterval(refresh, 2000);
+    document.addEventListener("visibilitychange", refresh);
+  }
+})();
