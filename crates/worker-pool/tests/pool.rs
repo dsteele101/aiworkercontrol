@@ -106,7 +106,7 @@ case "$prompt" in
       echo '{"type":"result","is_error":true,"result":"no data.json"}'
       exit 1
     fi
-    echo "$CARGO_TARGET_DIR $CARGO_BUILD_JOBS" > cache.txt
+    echo "$CARGO_TARGET_DIR $CARGO_BUILD_JOBS $PROJECT_VAR" > cache.txt
     git add cache.txt
     git -c user.name=t -c user.email=t@example.com commit -qm "chore: record cache" >&2
     echo '{"type":"result","is_error":false,"result":"used the data"}'
@@ -876,7 +876,14 @@ async fn setup_runs_in_the_worktree_and_builds_share_a_cache() {
     let mut fx = fixture(&[("data.txt", "NEEDS-DATA")], 1);
     // An untracked, generated file: absent from a fresh worktree.
     fs::write(fx.root.join("repo/data.json"), "{}").unwrap();
-    fx.config.projects[0].setup = Some(r#"cp "$AIWC_REPO/data.json" "$AIWC_WORKTREE/""#.into());
+    fx.config.projects[0].setup = Some(
+        r#"cp "$AIWC_REPO/data.json" "$AIWC_WORKTREE/" && echo "$PROJECT_VAR $CARGO_BUILD_JOBS" > ../setup-env.txt"#.into(),
+    );
+    // The project's own variables reach setup and the agent, but never
+    // override the pool's build settings.
+    fx.config.projects[0].env = [("PROJECT_VAR", "set"), ("CARGO_BUILD_JOBS", "99")]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into();
     let queue = Queue::new(fx.root.join("work"));
     let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
     pool.start();
@@ -891,8 +898,10 @@ async fn setup_runs_in_the_worktree_and_builds_share_a_cache() {
     let cache = fs::read_to_string(worktrees.join("data/cache.txt")).unwrap();
     assert_eq!(
         cache.trim(),
-        format!("{} 4", worktrees.join(".target-1").display())
+        format!("{} 4 set", worktrees.join(".target-1").display())
     );
+    let setup_env = fs::read_to_string(worktrees.join("setup-env.txt")).unwrap();
+    assert_eq!(setup_env.trim(), "set 4");
     assert!(worktrees.join(".target-1").is_dir());
     let log = fs::read_to_string(worktrees.join("data.log")).unwrap();
     assert!(log.starts_with("--- setup: cp"), "{log}");

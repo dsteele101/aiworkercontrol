@@ -125,7 +125,12 @@ fn reassess_section(pr_url: &str, branch: &str) -> String {
 /// which on a large repository can take longer than the change itself.
 const CHECKS: &str = "- Run the repository's own checks for what you changed, at the \
      narrowest scope that covers it: the tests for the code you touched, selected by \
-     package, test binary or test name, rather than whole test suites. Leave full \
+     package, test binary or test name, rather than whole test suites. While you are \
+     still editing, confirm the code compiles with the cheapest check the toolchain \
+     offers (for Rust, `cargo check -p <package>` on the packages you touched) instead \
+     of building and linking test binaries, and build only the targets your checks \
+     need: skip builds for other platforms or artifacts, such as a WebAssembly or \
+     release build, unless your change affects them. Leave full \
      suites to CI unless the repository's instructions require them before you \
      commit; then run each one once, last. Save the output of any long run to a file \
      and search that file for the failures. After fixing a failure, rerun only the \
