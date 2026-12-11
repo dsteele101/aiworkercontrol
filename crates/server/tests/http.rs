@@ -913,6 +913,38 @@ async fn history_json_summarizes_the_ledger() {
     assert_eq!(item["records"][0]["effort"], "medium");
 }
 
+#[tokio::test]
+async fn a_rework_in_the_inspector_opens_to_its_feedback() {
+    let app = app();
+    let review = app.dir.path().join("work/inreview/demo");
+    fs::create_dir_all(&review).unwrap();
+    fs::write(review.join("a.txt"), "item").unwrap();
+    fs::write(review.join("a.meta.json"), r#"{"turns": 3}"#).unwrap();
+    let first = r#"{"kind":"turn","project":"demo","item":"a.txt","turn":1,"reason":"first","provider":"anthropic","fallback":false,"started_at":1000,"ended_at":1100,"duration_ms":100000,"agent_ms":90000,"outcome":"review","metrics":{},"commits":1}"#;
+    // A rework from before the feedback's text was kept.
+    let older = r#"{"kind":"turn","project":"demo","item":"a.txt","turn":2,"reason":"rework","feedback":["ci"],"provider":"anthropic","fallback":false,"started_at":1500,"ended_at":1600,"duration_ms":100000,"agent_ms":90000,"outcome":"review","metrics":{},"commits":1}"#;
+    let rework = r####"{"kind":"turn","project":"demo","item":"a.txt","turn":3,"reason":"rework","feedback":["review"],"feedback_text":"### Review by maint\nRename <it>.","provider":"anthropic","fallback":false,"started_at":2000,"ended_at":2100,"duration_ms":100000,"agent_ms":90000,"outcome":"review","metrics":{},"commits":1}"####;
+    fs::write(
+        app.dir.path().join("work/history.jsonl"),
+        format!("{first}\n{older}\n{rework}\n"),
+    )
+    .unwrap();
+
+    let (_, page) = app.get("/?item=demo%2Fa.txt").await;
+    let runs = &page[page.find("id=\"ins-runs\"").unwrap()..];
+    // Only the reworks open, and the feedback is escaped.
+    assert_eq!(runs.matches("<details>").count(), 2, "{runs}");
+    assert!(
+        runs.contains("### Review by maint\nRename &lt;it&gt;."),
+        "{runs}"
+    );
+    assert!(
+        runs.contains("Not recorded") && runs.contains("It was made of: ci."),
+        "{runs}"
+    );
+    assert!(runs.contains(r#"<div class="row">"#), "{runs}");
+}
+
 /// An app with the project `demo` and one pending suggestion for it.
 fn app_with_suggestion() -> App {
     let dir = tempfile::tempdir().unwrap();

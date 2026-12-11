@@ -324,6 +324,7 @@ mod tests {
             turn: 1,
             reason,
             feedback: Vec::new(),
+            feedback_text: None,
             reassessed: false,
             reassessment: None,
             provider: Provider::Anthropic,

@@ -734,19 +734,26 @@ fn inspector(row: Option<&QueueRow>, runs: Option<&[TurnRecord]>) -> Markup {
                             h3 { "Runs" span.muted.small { (runs.len()) } }
                             ul.runs {
                                 @for run in runs.iter().rev() {
-                                    @let (verb, color) = outcome(run);
                                     li {
-                                        span.n { "#" (run.turn) }
-                                        span {
-                                            span style={ "color: " (color) } { (reason_label(run.reason)) ", " (verb) }
-                                            div.muted.small {
-                                                (run.provider.label())
-                                                @if !run.models.is_empty() { " · " (run.models.join(" + ")) }
-                                                " · " (duration(run.duration_ms / 1000))
-                                                @if let Some(error) = &run.error { " · " (clip_to(error, 80)) }
+                                        // A rework opens to show the feedback it was given.
+                                        @if run.reason == TurnReason::Rework {
+                                            details {
+                                                summary.row title="Show the feedback this run was given" { (run_row(run, now)) }
+                                                div.fb {
+                                                    h4 { "Feedback" }
+                                                    @if let Some(feedback) = &run.feedback_text {
+                                                        pre.term { (feedback) }
+                                                    } @else {
+                                                        p.muted.small {
+                                                            "Not recorded: this run predates keeping the feedback's text."
+                                                            @if !run.feedback.is_empty() { " It was made of: " (run.feedback.join(", ")) "." }
+                                                        }
+                                                    }
+                                                }
                                             }
+                                        } @else {
+                                            div.row { (run_row(run, now)) }
                                         }
-                                        span.muted.small { (ago(now.saturating_sub(run.ended_at))) }
                                     }
                                 }
                             }
@@ -755,6 +762,25 @@ fn inspector(row: Option<&QueueRow>, runs: Option<&[TurnRecord]>) -> Markup {
                 }
             }
         }
+    }
+}
+
+/// A run's line in the inspector: its number, why it ran and how it ended,
+/// and when.
+fn run_row(run: &TurnRecord, now: u64) -> Markup {
+    let (verb, color) = outcome(run);
+    html! {
+        span.n { "#" (run.turn) }
+        span {
+            span style={ "color: " (color) } { (reason_label(run.reason)) ", " (verb) }
+            div.muted.small {
+                (run.provider.label())
+                @if !run.models.is_empty() { " · " (run.models.join(" + ")) }
+                " · " (duration(run.duration_ms / 1000))
+                @if let Some(error) = &run.error { " · " (clip_to(error, 80)) }
+            }
+        }
+        span.muted.small { (ago(now.saturating_sub(run.ended_at))) }
     }
 }
 

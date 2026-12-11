@@ -1383,6 +1383,10 @@ async fn requested_changes_are_reworked_in_the_same_worktree() {
         (TurnReason::Rework, TurnOutcome::Review)
     );
     assert_eq!(rework.feedback, vec!["review", "comments"]);
+    // The feedback itself is kept, to show what the rework was asked to do.
+    let text = rework.feedback_text.as_deref().unwrap();
+    assert!(text.contains("Please rename it.") && text.contains("Use a better word"));
+    assert!(first.feedback_text.is_none());
     assert_eq!(rework.turn, 2);
     assert!(!rework.reassessed && rework.reassessment.is_none());
 }

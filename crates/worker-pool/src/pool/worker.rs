@@ -7,12 +7,14 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use agent_backend::{AgentEvent, PlanUsage, Provider};
 use work_queue::{State as ItemState, WorkItem};
 
-use super::run::{Finish, Kind};
+use super::run::{Finish, Kind, cut};
 use super::suggest::Evidence;
 use super::trace::Trace;
 use super::{POLL_INTERVAL, PoolConfig, Shared, State, unix_now};
 use crate::balance::{Pick, Suspension};
-use crate::history::{Entry, EventKind, TurnOutcome, TurnReason, TurnRecord, feedback_kinds};
+use crate::history::{
+    Entry, EventKind, FEEDBACK_LIMIT, TurnOutcome, TurnReason, TurnRecord, feedback_kinds,
+};
 use crate::status::EVENT_TAIL;
 use crate::suggestions;
 use crate::usage;
@@ -525,10 +527,14 @@ fn turn_record(
     trace: Trace,
     queued_at: Option<u64>,
 ) -> TurnRecord {
-    let (reason, feedback) = match kind {
-        Kind::Rework { feedback, .. } => (TurnReason::Rework, feedback_kinds(feedback)),
-        Kind::New if facts.retry => (TurnReason::Retry, Vec::new()),
-        Kind::New => (TurnReason::First, Vec::new()),
+    let (reason, feedback, feedback_text) = match kind {
+        Kind::Rework { feedback, .. } => (
+            TurnReason::Rework,
+            feedback_kinds(feedback),
+            Some(cut(feedback.trim(), FEEDBACK_LIMIT)),
+        ),
+        Kind::New if facts.retry => (TurnReason::Retry, Vec::new(), None),
+        Kind::New => (TurnReason::First, Vec::new(), None),
     };
     let reassessed = matches!(kind, Kind::Rework { reassess: true, .. });
     let non_empty = |s: &Option<String>| s.as_deref().filter(|s| !s.is_empty()).map(str::to_string);
@@ -546,6 +552,7 @@ fn turn_record(
         turn: facts.turn,
         reason,
         feedback,
+        feedback_text,
         reassessed,
         reassessment: trace.reassessment,
         provider: config.provider.provider,
