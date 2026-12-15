@@ -1,5 +1,6 @@
 //! A project: where its specs live and which repository its work lands in.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,11 @@ pub struct Project {
     /// passed as `CARGO_BUILD_JOBS`.
     #[serde(default = "default_build_jobs")]
     pub build_jobs: u32,
+    /// Environment variables set for the setup command and the agent, such
+    /// as a faster linker's `RUSTFLAGS`. `CARGO_TARGET_DIR` and
+    /// `CARGO_BUILD_JOBS` are the pool's own and override these.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     /// Text that marks a pull request comment or review as not feedback, such
     /// as the hidden tag of a bot's "deferred" notice: one containing any of
     /// these is left to no rework.
@@ -86,6 +92,7 @@ impl Project {
             setup: None,
             pr: None,
             build_jobs: DEFAULT_BUILD_JOBS,
+            env: BTreeMap::new(),
             ignore_comments: Vec::new(),
             issues: None,
         }
