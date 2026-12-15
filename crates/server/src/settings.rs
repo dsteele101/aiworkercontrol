@@ -8,7 +8,10 @@ use std::time::Duration;
 
 use agent_backend::{Auth, ConfigError, ModelOption, Provider, ProviderConfig};
 use serde::{Deserialize, Serialize};
-use worker_pool::{Balancing, ClaimOrder, DEFAULT_STALL_AFTER, PoolConfig, Project, UsageLimits};
+use worker_pool::{
+    Balancing, ClaimOrder, DEFAULT_MAX_UNREVIEWED_REWORKS, DEFAULT_STALL_AFTER, PoolConfig,
+    Project, UsageLimits,
+};
 
 use crate::ServerError;
 
@@ -63,6 +66,10 @@ pub struct Settings {
     /// names of the failing checks.
     #[serde(default)]
     pub follow_ci_logs: bool,
+    /// Reworks in a row with no reviewer asking for changes (only conflicts,
+    /// bot comments or CI) before an item is put on hold. Zero never holds.
+    #[serde(default = "default_max_unreviewed_reworks")]
+    pub max_unreviewed_reworks: u32,
     /// The order in which new items are taken from `open`.
     #[serde(default)]
     pub claim_order: ClaimOrder,
@@ -70,6 +77,10 @@ pub struct Settings {
 
 /// The default for [`Settings::suggestion_retention_days`].
 pub const DEFAULT_RETENTION_DAYS: u32 = 14;
+
+fn default_max_unreviewed_reworks() -> u32 {
+    DEFAULT_MAX_UNREVIEWED_REWORKS
+}
 
 fn default_retention_days() -> u32 {
     DEFAULT_RETENTION_DAYS
@@ -241,6 +252,7 @@ impl Default for Settings {
             suggestion_retention_days: DEFAULT_RETENTION_DAYS,
             follow_all_comments: false,
             follow_ci_logs: false,
+            max_unreviewed_reworks: DEFAULT_MAX_UNREVIEWED_REWORKS,
             claim_order: ClaimOrder::default(),
         }
     }
@@ -373,6 +385,7 @@ impl Settings {
             ),
             follow_all_comments: self.follow_all_comments,
             follow_ci_logs: self.follow_ci_logs,
+            max_unreviewed_reworks: self.max_unreviewed_reworks,
             claim_order: self.claim_order,
         }
     }

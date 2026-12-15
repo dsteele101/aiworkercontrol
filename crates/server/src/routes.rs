@@ -68,6 +68,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/settings/max-turns", post(set_max_turns))
         .route("/settings/max-held", post(set_max_held))
         .route("/settings/reassess-after", post(set_reassess_after))
+        .route(
+            "/settings/max-unreviewed-reworks",
+            post(set_max_unreviewed_reworks),
+        )
         .route("/settings/suggestion-retention", post(set_retention))
         .route("/settings/review-comments", post(set_review_comments))
         .route("/settings/ci-logs", post(set_ci_logs))
@@ -753,6 +757,31 @@ async fn set_reassess_after(State(app): State<AppState>, Form(f): Form<ReassessF
             "Reworks no longer reassess all the feedback.".to_string()
         } else {
             format!("Reworks after {turns} turns now reassess all the feedback first.")
+        });
+    }
+    report(&app, saved);
+    Redirect::to("/settings")
+}
+
+#[derive(Deserialize)]
+struct MaxUnreviewedForm {
+    max_unreviewed_reworks: u32,
+}
+
+async fn set_max_unreviewed_reworks(
+    State(app): State<AppState>,
+    Form(f): Form<MaxUnreviewedForm>,
+) -> Redirect {
+    let max = f.max_unreviewed_reworks.min(MAX_TURNS);
+    let saved = app.update_settings(|s| {
+        s.max_unreviewed_reworks = max;
+        Ok(())
+    });
+    if saved.is_ok() {
+        app.notify(if max == 0 {
+            "Items are no longer held after reworks no reviewer asked for.".to_string()
+        } else {
+            format!("Items are held after {max} reworks in a row that no reviewer asked for.")
         });
     }
     report(&app, saved);

@@ -39,6 +39,9 @@ pub const DEFAULT_STALL_AFTER: Duration = Duration::from_secs(20 * 60);
 /// The default for [`PoolConfig::suggestion_retention`]: two weeks.
 pub const DEFAULT_SUGGESTION_RETENTION: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
+/// The default for [`PoolConfig::max_unreviewed_reworks`].
+pub const DEFAULT_MAX_UNREVIEWED_REWORKS: u32 = 5;
+
 /// How often idle workers look for new items when nothing wakes them.
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -83,6 +86,9 @@ pub struct PoolConfig {
     /// Whether feedback about failing CI includes the tail of the failed
     /// runs' logs, not just the names of the checks.
     pub follow_ci_logs: bool,
+    /// Reworks in a row, none prompted by a reviewer, before an item is held
+    /// for a person to look at. Zero never holds.
+    pub max_unreviewed_reworks: u32,
     /// The order in which workers take new items from `open`.
     pub claim_order: ClaimOrder,
 }

@@ -823,6 +823,37 @@ async fn reassess_after_turns_is_saved_and_clamped() {
 }
 
 #[tokio::test]
+async fn max_unreviewed_reworks_is_saved_clamped_and_shown() {
+    let app = app();
+    assert_eq!(app.saved().max_unreviewed_reworks, 5);
+    app.post(
+        "/settings/max-unreviewed-reworks",
+        "max_unreviewed_reworks=8",
+    )
+    .await;
+    assert_eq!(app.saved().max_unreviewed_reworks, 8);
+    assert_eq!(app.state.pool().config().max_unreviewed_reworks, 8);
+    app.post(
+        "/settings/max-unreviewed-reworks",
+        "max_unreviewed_reworks=999",
+    )
+    .await;
+    assert_eq!(app.saved().max_unreviewed_reworks, 50);
+    app.post(
+        "/settings/max-unreviewed-reworks",
+        "max_unreviewed_reworks=0",
+    )
+    .await;
+    assert_eq!(app.saved().max_unreviewed_reworks, 0);
+    assert!(
+        app.get("/settings")
+            .await
+            .1
+            .contains("max_unreviewed_reworks")
+    );
+}
+
+#[tokio::test]
 async fn in_review_items_show_their_pull_request_and_status() {
     let app = app();
     let review = app.dir.path().join("work/inreview/demo");

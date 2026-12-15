@@ -11,10 +11,10 @@ use std::time::Duration;
 use agent_backend::{Auth, ModelOption, PlanUsage, Provider, ProviderConfig, UsageWindow};
 use work_queue::{Queue, State, WorkItem};
 use worker_pool::{
-    Activity, Author, Balancing, BranchOutcome, ClaimOrder, Cleanup, DEFAULT_STALL_AFTER,
-    DEFAULT_SUGGESTION_RETENTION, NOTES_FILE, PoolConfig, PoolError, PoolSnapshot, Project,
-    ProviderUsage, PullRequests, ReviewChange, Suggestion, SuggestionStatus, Supervisor,
-    TurnOutcome, TurnReason, UsageLimits,
+    Activity, Author, Balancing, BranchOutcome, ClaimOrder, Cleanup,
+    DEFAULT_MAX_UNREVIEWED_REWORKS, DEFAULT_STALL_AFTER, DEFAULT_SUGGESTION_RETENTION, NOTES_FILE,
+    PoolConfig, PoolError, PoolSnapshot, Project, ProviderUsage, PullRequests, ReviewChange,
+    Suggestion, SuggestionStatus, Supervisor, TurnOutcome, TurnReason, UsageLimits,
 };
 
 /// Stands in for `gh`: records its arguments, and answers `pr list`,
@@ -231,6 +231,7 @@ fn fixture(items: &[(&str, &str)], workers: usize) -> Fixture {
         suggestion_retention: DEFAULT_SUGGESTION_RETENTION,
         follow_all_comments: false,
         follow_ci_logs: false,
+        max_unreviewed_reworks: DEFAULT_MAX_UNREVIEWED_REWORKS,
         claim_order: ClaimOrder::default(),
     };
     Fixture {
@@ -1514,6 +1515,29 @@ async fn a_merge_conflict_queues_a_rework_to_resolve_it() {
         .unwrap();
     assert!(feedback.contains("### Merge conflicts"), "{feedback}");
     assert!(feedback.contains("`main`"), "{feedback}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflicts_that_keep_coming_back_without_a_review_put_the_item_on_hold() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    with_pull_requests(&mut fx);
+    let (pool, item, head) = reviewed_item(&fx).await;
+    let meta_path = fx.root.join("work/inreview/demo/good.meta.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
+    meta["unreviewed_reworks"] = 5.into();
+    fs::write(&meta_path, meta.to_string()).unwrap();
+    fs::write(
+        fx.root.join("bin/gh.view.json"),
+        format!(
+            r#"{{"state":"OPEN","headRefOid":"{head}","reviews":[],
+                "mergeable":"CONFLICTING","baseRefName":"main"}}"#
+        ),
+    )
+    .unwrap();
+    assert_eq!(pool.check_review(&item).await.unwrap(), None);
+    let held = pool.meta(State::Hold, &item).unwrap();
+    assert!(held.hold_reason.unwrap().contains("reworks in a row"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
