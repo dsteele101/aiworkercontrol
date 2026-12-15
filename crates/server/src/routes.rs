@@ -1081,6 +1081,8 @@ struct ProjectForm {
     #[serde(default)]
     ignore_comments: String,
     #[serde(default)]
+    env: String,
+    #[serde(default)]
     issues_url: String,
     #[serde(default)]
     issues_limit: String,
@@ -1119,6 +1121,20 @@ async fn add_project(State(app): State<AppState>, Form(f): Form<ProjectForm>) ->
             .filter(|l| !l.is_empty())
             .map(str::to_string)
             .collect();
+        for line in f.env.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let (key, value) = line
+                .split_once('=')
+                .map(|(k, v)| (k.trim(), v.trim()))
+                .filter(|(k, _)| {
+                    !k.is_empty()
+                        && !k.starts_with(|c: char| c.is_ascii_digit())
+                        && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+                .ok_or(format!(
+                    "Environment line \"{line}\" must be NAME=value, the name letters, digits and underscores."
+                ))?;
+            project.env.insert(key.to_string(), value.to_string());
+        }
         if !f.build_jobs.trim().is_empty() {
             project.build_jobs = f
                 .build_jobs

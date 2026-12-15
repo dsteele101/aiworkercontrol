@@ -81,6 +81,14 @@ fn project_fields(project: Option<&Project>) -> Markup {
             "A pull request comment or review containing any of these is not feedback, so it queues no rework. "
             "Use it for a bot's notice that asks for nothing."
         }
+        label.f style="margin-top:12px" { "Environment (optional, one NAME=value per line)" }
+        textarea name="env" rows="2" placeholder="CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" {
+            (project.map(|p| p.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n")).unwrap_or_default())
+        }
+        p.hint {
+            "Set for the setup command and the agent, such as a faster linker for builds. "
+            code { "CARGO_TARGET_DIR" } " and " code { "CARGO_BUILD_JOBS" } " are always the worker's own."
+        }
     }
 }
 
@@ -498,6 +506,13 @@ pub(crate) fn settings(
                                         @else { span.muted { "none" } }
                                     }
                                     dt { "Build jobs" } dd { (project.build_jobs) }
+                                    dt { "Environment" }
+                                    dd {
+                                        @if project.env.is_empty() { span.muted { "none" } }
+                                        @else {
+                                            @for (key, value) in &project.env { code { (key) "=" (value) } " " }
+                                        }
+                                    }
                                     dt { "Pull requests" }
                                     dd {
                                         @if let Some(pr) = &project.pr {
