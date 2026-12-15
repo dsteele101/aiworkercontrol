@@ -46,6 +46,7 @@ impl Trace {
                 self.models.extend(m.models.iter().cloned());
             }
             AgentEvent::Text(_)
+            | AgentEvent::ToolResult { .. }
             | AgentEvent::Notice(_)
             | AgentEvent::Usage(_)
             | AgentEvent::Status(_)
@@ -85,6 +86,7 @@ mod tests {
         trace.observe(&report(7));
         for _ in 0..2 {
             trace.observe(&AgentEvent::ToolUse {
+                id: None,
                 name: "Bash".into(),
                 detail: String::new(),
             });

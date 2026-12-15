@@ -12,6 +12,7 @@ use super::suggest::Evidence;
 use super::trace::Trace;
 use super::{POLL_INTERVAL, PoolConfig, Shared, State, unix_now};
 use crate::balance::{Pick, Suspension};
+use crate::commands::{CommandRecord, TurnRef};
 use crate::history::{
     Entry, EventKind, FEEDBACK_LIMIT, TurnOutcome, TurnReason, TurnRecord, feedback_kinds,
 };
@@ -214,7 +215,21 @@ impl Shared {
         let outcome = match self.begin_turn(&item) {
             Ok((turn, retry)) => {
                 context = Some((turn, retry));
-                match self.run(id, &item, &project, &config, &kind, &trace).await {
+                let turn_ref = TurnRef {
+                    project: item.project.clone(),
+                    item: item.file.clone(),
+                    issue: ItemMeta::load(&self.queue, ItemState::InProgress, &item)
+                        .ok()
+                        .and_then(|m| m.issue_url),
+                    turn,
+                    turn_started_at: started_at,
+                    provider,
+                    model: config.provider.model.clone().filter(|m| !m.is_empty()),
+                };
+                match self
+                    .run(id, &item, &project, &config, &kind, &trace, turn_ref)
+                    .await
+                {
                     Ok(finish) => {
                         let to = match &finish {
                             Finish::Close { .. } => TurnOutcome::Closed,
@@ -333,6 +348,14 @@ impl Shared {
         }
     }
 
+    /// Adds `records` to the command log; like the history, a failure to
+    /// write it is shown but stops nothing.
+    pub(super) fn record_commands(&self, records: &[CommandRecord]) {
+        if let Err(e) = self.command_log.append(records) {
+            self.lock().last_error = Some(format!("command log: {e}"));
+        }
+    }
+
     /// Records an `event` in `item`'s life in the work history.
     pub(super) fn record(&self, item: &WorkItem, event: EventKind, detail: Option<String>) {
         if let Err(e) = self.ledger.event(item, event, detail) {
@@ -437,8 +460,9 @@ impl Shared {
                 match event {
                     AgentEvent::Status(status) => job.status = Some(status),
                     AgentEvent::Model(model) => job.model = model,
-                    // For the work history only; not a step to show.
-                    AgentEvent::Metrics(_) => {}
+                    // For the work history and command log only; not a
+                    // step to show.
+                    AgentEvent::Metrics(_) | AgentEvent::ToolResult { .. } => {}
                     AgentEvent::Background(tasks) => {
                         job.background_since = match (tasks.is_empty(), job.background_since) {
                             (true, _) => None,

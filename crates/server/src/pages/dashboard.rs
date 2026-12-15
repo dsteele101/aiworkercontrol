@@ -798,7 +798,7 @@ fn commands(job: &ActiveJob) -> Vec<&str> {
         .events
         .iter()
         .filter_map(|e| match e {
-            AgentEvent::ToolUse { name, detail } if is_shell(name) => Some(detail.trim()),
+            AgentEvent::ToolUse { name, detail, .. } if is_shell(name) => Some(detail.trim()),
             _ => None,
         })
         .collect();
@@ -833,11 +833,12 @@ fn event_line(event: &AgentEvent) -> Markup {
     html! {
         @match event {
             AgentEvent::Text(text) => (clip(text)),
-            AgentEvent::ToolUse { name, detail } => { code { (name) } " " (clip(detail)) },
+            AgentEvent::ToolUse { name, detail, .. } => { code { (name) } " " (clip(detail)) },
             AgentEvent::Notice(text) => span.muted { (clip(text)) },
             AgentEvent::Usage(_) => span.muted { "Plan usage updated" },
             AgentEvent::Model(model) => span.muted { "Model: " (model) },
             AgentEvent::Metrics(_) => span.muted { "Token usage reported" },
+            AgentEvent::ToolResult { ok, .. } => span.muted { "Step " (if *ok { "done" } else { "failed" }) },
             // Claude ends a turn while its background commands run, then
             // carries on, so this is not necessarily the end of the run.
             AgentEvent::Finished { ok: true, summary } => {
@@ -858,7 +859,7 @@ fn job_activity(job: &ActiveJob) -> String {
         return "Waiting on background work".to_string();
     }
     match job.events.back() {
-        Some(AgentEvent::ToolUse { name, detail }) => activity(name, detail),
+        Some(AgentEvent::ToolUse { name, detail, .. }) => activity(name, detail),
         Some(AgentEvent::Finished { .. }) => "Wrapping up".to_string(),
         None => "Starting".to_string(),
         Some(_) => "Thinking".to_string(),
@@ -876,7 +877,7 @@ fn now_line(job: &ActiveJob) -> Markup {
                 " " span.timer { (elapsed(job.background_since.unwrap_or(job.last_event))) }
             } @else {
                 @match job.events.back() {
-                    Some(AgentEvent::ToolUse { name, detail }) => {
+                    Some(AgentEvent::ToolUse { name, detail, .. }) => {
                         strong { (activity(name, detail)) }
                         " " span.timer { (elapsed(job.last_event)) }
                         @if !detail.is_empty() { div { code { (clip_to(detail, 120)) } } }

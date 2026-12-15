@@ -12,6 +12,7 @@ use work_queue::{State as ItemState, WorkItem};
 use super::trace::Trace;
 use super::worker::PR_LINE;
 use super::{PoolConfig, Shared, unix_now};
+use crate::commands::{self, Tracker, TurnRef};
 use crate::history::REASSESSMENT_LIMIT;
 use crate::{PoolError, Project, PullRequests, agent, git, github, prompt};
 
@@ -118,6 +119,7 @@ fn may_leave_unchanged(kind: &Kind, outcome: &agent::Outcome) -> bool {
 }
 
 impl Shared {
+    #[allow(clippy::too_many_arguments)] // One call site; a struct would only rename them.
     pub(super) async fn run(
         &self,
         id: usize,
@@ -126,6 +128,7 @@ impl Shared {
         config: &PoolConfig,
         kind: &Kind,
         trace: &Mutex<Trace>,
+        turn: TurnRef,
     ) -> Result<Finish, PoolError> {
         let body = self.queue.read(ItemState::InProgress, item)?;
         let worktree = project.worktree_path(item);
@@ -165,7 +168,7 @@ impl Shared {
         let log = project.log_path(item);
         let outcome = self
             .run_agent(
-                id, item, project, config, &prompt, &worktree, fresh, &log, trace,
+                id, item, project, config, &prompt, &worktree, fresh, &log, trace, turn,
             )
             .await?;
         if outcome.halted {
@@ -328,7 +331,8 @@ impl Shared {
     }
 
     /// Prepares the run's log, build cache and (in a fresh worktree) setup,
-    /// then runs the agent with `prompt` in `worktree`.
+    /// then runs the agent with `prompt` in `worktree`. The setup and each
+    /// of the agent's tool calls go to the command log as they end.
     #[allow(clippy::too_many_arguments)] // One call site; a struct would only rename them.
     async fn run_agent(
         &self,
@@ -341,7 +345,9 @@ impl Shared {
         fresh: bool,
         log: &Path,
         trace: &Mutex<Trace>,
+        turn: TurnRef,
     ) -> Result<agent::Outcome, PoolError> {
+        let mut tracker = Tracker::new(turn);
         tokio::fs::write(log, "")
             .await
             .map_err(PoolError::io("create", log))?;
@@ -370,7 +376,11 @@ impl Shared {
             ])
             .collect();
         if fresh && let Some(setup) = project.setup.as_deref().filter(|s| !s.trim().is_empty()) {
-            agent::setup(setup, worktree, &env, log).await?;
+            let started = commands::unix_ms();
+            let done = agent::setup(setup, worktree, &env, log).await;
+            let error = done.as_ref().err().map(ToString::to_string);
+            self.record_commands(&[tracker.setup(setup, started, commands::unix_ms(), error)]);
+            done?;
         }
 
         let spec_dir = std::path::absolute(&project.spec_dir)
@@ -408,10 +418,12 @@ impl Shared {
             self.over_limit(config.provider.provider),
             |event| {
                 lock(trace).observe(&event);
+                self.record_commands(&tracker.observe(&event, commands::unix_ms()));
                 self.push_event(id, event);
             },
         )
         .await;
+        self.record_commands(&tracker.finish());
         lock(trace).agent_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         outcome
     }

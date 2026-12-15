@@ -932,6 +932,45 @@ async fn history_json_summarizes_the_ledger() {
 }
 
 #[tokio::test]
+async fn commands_page_loads_its_scripts_from_the_app() {
+    let app = app();
+    let (status, body) = app.get("/commands").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#"src="/static/chart.umd.js""#));
+    assert!(body.contains(r#"src="/static/commands.js""#));
+    assert!(body.contains(r#"href="/commands""#));
+    for chart in ["c-total", "c-spread", "c-over-time", "c-timeline"] {
+        assert!(body.contains(&format!(r#"id="{chart}""#)), "{chart}");
+    }
+    let (status, script) = app.get("/static/commands.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(script.contains("/commands.json"));
+}
+
+#[tokio::test]
+async fn commands_json_lists_the_log_with_each_calls_key() {
+    let app = app();
+    let (status, body) = app.get("/commands.json").await;
+    assert_eq!(status, StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["commands"], serde_json::json!([]));
+
+    let call = r#"{"project":"demo","item":"a.txt","turn":1,"turn_started_at":1000,"provider":"anthropic","tool":"Bash","command":"cd /wt && cargo test -p x","started_at_ms":1000500,"ended_at_ms":1002500,"duration_ms":2000,"ok":false,"result":"FAILED"}"#;
+    fs::write(
+        app.dir.path().join("work/commands.jsonl"),
+        format!("{call}\n"),
+    )
+    .unwrap();
+    let (_, body) = app.get("/commands.json").await;
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let call = &json["commands"][0];
+    assert_eq!(call["key"], "cargo test");
+    assert_eq!(call["item"], "a.txt");
+    assert_eq!(call["duration_ms"], 2000);
+    assert_eq!(call["ok"], false);
+}
+
+#[tokio::test]
 async fn a_rework_in_the_inspector_opens_to_its_feedback() {
     let app = app();
     let review = app.dir.path().join("work/inreview/demo");

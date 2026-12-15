@@ -7,12 +7,14 @@ use agent_backend::Provider;
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 use work_queue::WorkItem;
 
+mod commands;
 mod dashboard;
 mod settings;
 mod suggestions;
 mod usage;
 mod work;
 
+pub(crate) use commands::commands;
 pub(crate) use dashboard::dashboard;
 pub(crate) use settings::settings;
 pub(crate) use suggestions::{notes, suggestions};
@@ -29,11 +31,12 @@ try{var t=localStorage.getItem('theme');if(t)d.dataset.theme=t;\
 if(localStorage.getItem('nav')==='collapsed')d.classList.add('nav-collapsed');}catch(e){}})();";
 
 /// The sidebar's links: path, page key, label and icon.
-const NAV: [(&str, &str, &str, &str); 6] = [
+const NAV: [(&str, &str, &str, &str); 7] = [
     ("/", "dashboard", "Dashboard", "grid"),
     ("/work", "work", "Work", "import"),
     ("/usage", "usage", "Usage", "gauge"),
     ("/history", "history", "History", "history"),
+    ("/commands", "commands", "Commands", "terminal"),
     ("/suggestions", "suggestions", "Suggestions", "bulb"),
     ("/settings", "settings", "Settings", "sliders"),
 ];
