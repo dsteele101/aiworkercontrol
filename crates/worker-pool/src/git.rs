@@ -47,6 +47,41 @@ async fn fetch_base(repo: &Path, base: &str) -> Result<(), PoolError> {
         .map(drop)
 }
 
+/// What bringing a branch up to its base did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BaseMerge {
+    /// The branch already had everything on the base.
+    UpToDate,
+    /// The base's new commits were merged in.
+    Merged,
+    /// The base conflicts with the branch; nothing was changed.
+    Conflict,
+}
+
+/// Merges `base`, first brought up to date with its remote (see
+/// [`fetch_base`]), into the worktree's branch. A merge, not a rebase, so a
+/// branch that is already under review keeps the commits that were read. A
+/// conflict is aborted, leaving the branch as it was.
+pub(crate) async fn merge_base(worktree: &Path, base: &str) -> Result<BaseMerge, PoolError> {
+    fetch_base(worktree, base).await?;
+    if check(worktree, &["merge-base", "--is-ancestor", base, "HEAD"]).await? {
+        return Ok(BaseMerge::UpToDate);
+    }
+    let message = format!("chore: merge {base}");
+    let args = ["merge", "--no-edit", "-m", &message, base];
+    let output = run(worktree, &args).await?;
+    if output.status.success() {
+        return Ok(BaseMerge::Merged);
+    }
+    // No merge to abort means it failed for another reason, such as
+    // uncommitted changes in the way: report that rather than a conflict.
+    if run(worktree, &["merge", "--abort"]).await?.status.success() {
+        Ok(BaseMerge::Conflict)
+    } else {
+        Err(failed(&args, &output))
+    }
+}
+
 /// Removes the worktree at `path` if there is one, discarding anything
 /// uncommitted in it, and forgets any worktree whose folder is gone.
 /// Returns whether a worktree folder was removed.
@@ -436,5 +471,69 @@ mod tests {
 
         assert!(result.is_err());
         assert!(!path.exists(), "no worktree was cut");
+    }
+
+    #[tokio::test]
+    async fn merge_base_merges_new_base_commits_and_aborts_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (upstream, repo) = clone_of_upstream(dir.path());
+        let path = dir.path().join("wt");
+        prepare_worktree(&repo, "origin/main", &path, "ai/item")
+            .await
+            .unwrap();
+        assert_eq!(
+            merge_base(&path, "origin/main").await.unwrap(),
+            BaseMerge::UpToDate
+        );
+
+        // The branch and the base each add a commit: a clean merge.
+        std::fs::write(path.join("mine"), "1").unwrap();
+        sh(&path, &["add", "mine"]);
+        sh(&path, &["commit", "-q", "-m", "mine"]);
+        std::fs::write(upstream.join("theirs"), "1").unwrap();
+        sh(&upstream, &["add", "theirs"]);
+        sh(&upstream, &["commit", "-q", "-m", "theirs"]);
+        assert_eq!(
+            merge_base(&path, "origin/main").await.unwrap(),
+            BaseMerge::Merged
+        );
+        assert!(path.join("theirs").exists());
+
+        // Both change one file: the merge is undone and the branch untouched.
+        std::fs::write(path.join("shared"), "mine").unwrap();
+        sh(&path, &["add", "shared"]);
+        sh(&path, &["commit", "-q", "-m", "mine shared"]);
+        std::fs::write(upstream.join("shared"), "theirs").unwrap();
+        sh(&upstream, &["add", "shared"]);
+        sh(&upstream, &["commit", "-q", "-m", "theirs shared"]);
+        let head = sh(&path, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            merge_base(&path, "origin/main").await.unwrap(),
+            BaseMerge::Conflict
+        );
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"]), head);
+        assert_eq!(sh(&path, &["status", "--porcelain"]), "");
+    }
+
+    #[tokio::test]
+    async fn merge_base_reports_uncommitted_changes_as_an_error_not_a_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let (upstream, repo) = clone_of_upstream(dir.path());
+        std::fs::write(upstream.join("f"), "base").unwrap();
+        sh(&upstream, &["add", "f"]);
+        sh(&upstream, &["commit", "-q", "-m", "f"]);
+        sh(&repo, &["pull", "-q"]);
+        let path = dir.path().join("wt");
+        prepare_worktree(&repo, "origin/main", &path, "ai/item")
+            .await
+            .unwrap();
+        std::fs::write(upstream.join("f"), "changed upstream").unwrap();
+        sh(&upstream, &["commit", "-q", "-am", "f again"]);
+        std::fs::write(path.join("g"), "1").unwrap();
+        sh(&path, &["add", "g"]);
+        sh(&path, &["commit", "-q", "-m", "g"]);
+        std::fs::write(path.join("f"), "dirty").unwrap();
+
+        assert!(merge_base(&path, "origin/main").await.is_err());
     }
 }

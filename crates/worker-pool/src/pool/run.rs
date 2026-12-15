@@ -133,6 +133,7 @@ impl Shared {
         let body = self.queue.read(ItemState::InProgress, item)?;
         let worktree = project.worktree_path(item);
         let branch = Project::branch(item);
+        let mut base_note = None;
         let (prompt, fresh, since) = match kind {
             Kind::New => {
                 git::prepare_worktree(&project.repo, &project.base_ref, &worktree, &branch).await?;
@@ -159,9 +160,32 @@ impl Shared {
                         return Ok(Finish::Hold { report, reason });
                     }
                 }
-                let prompt =
+                let mut prompt =
                     prompt::build_rework(project, item, &body, pr_url, feedback, *reassess)?;
-                (prompt, fresh, pushed_head.clone())
+                // Rework on what the base is now, not on what it was when the
+                // item was cut. A merge that cannot be made does not stop the
+                // rework: it is no worse off than before.
+                let mut since = pushed_head.clone();
+                match git::merge_base(&worktree, &project.base_ref).await {
+                    Ok(git::BaseMerge::Merged) => since = git::head(&worktree).await?,
+                    Ok(git::BaseMerge::UpToDate) => {}
+                    Ok(git::BaseMerge::Conflict) => {
+                        base_note = Some(format!(
+                            "`{}` conflicts with this branch and was not merged",
+                            project.base_ref
+                        ));
+                        prompt.push_str(&format!(
+                            "Note: `{base}` has moved on and conflicts with this branch. \
+                             If the feedback or CI points at that, merge `{base}` into the \
+                             branch and resolve the conflicts as part of your work.\n",
+                            base = project.base_ref
+                        ));
+                    }
+                    Err(e) => {
+                        base_note = Some(format!("`{}` was not merged: {e}", project.base_ref))
+                    }
+                }
+                (prompt, fresh, since)
             }
         };
 
@@ -214,6 +238,20 @@ impl Shared {
             trace.commits = u32::try_from(added.len()).unwrap_or(u32::MAX);
             trace.diff = diff;
         }
+        // A new item was cut before the agent ran, which may have taken long
+        // enough for the base to move. Review and CI should see it merged.
+        if matches!(kind, Kind::New) {
+            match git::merge_base(&worktree, &project.base_ref).await {
+                Ok(git::BaseMerge::Conflict) => {
+                    base_note = Some(format!(
+                        "`{}` has moved on and conflicts with this branch; it was not merged",
+                        project.base_ref
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) => base_note = Some(format!("`{}` was not merged: {e}", project.base_ref)),
+            }
+        }
         let commits = git::commits_since(&worktree, &project.base_ref).await?;
 
         let mut report = format!(
@@ -229,6 +267,9 @@ impl Shared {
             worktree = worktree.display(),
             log = log.display(),
         );
+        if let Some(note) = &base_note {
+            let _ = writeln!(report, "- Base: {note}");
+        }
         if outcome.stalled {
             let _ = writeln!(
                 report,
