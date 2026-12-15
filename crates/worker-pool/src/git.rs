@@ -7,14 +7,16 @@ use tokio::process::Command;
 use crate::PoolError;
 
 /// Checks out a fresh worktree of `repo` at `path` on `branch`, reset to
-/// `base`. A worktree left at `path` by an earlier, failed attempt is
-/// removed first.
+/// `base`, which is first brought up to date with its remote (see
+/// [`fetch_base`]). A worktree left at `path` by an earlier, failed attempt
+/// is removed first.
 pub(crate) async fn prepare_worktree(
     repo: &Path,
     base: &str,
     path: &Path,
     branch: &str,
 ) -> Result<(), PoolError> {
+    fetch_base(repo, base).await?;
     remove_worktree(repo, path).await?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
@@ -23,6 +25,24 @@ pub(crate) async fn prepare_worktree(
     }
     let path = path.to_string_lossy();
     git(repo, &["worktree", "add", "-B", branch, &path, base])
+        .await
+        .map(drop)
+}
+
+/// Brings `base` up to date when it names a branch of one of `repo`'s remotes
+/// (`origin/main`), so an item starts from that remote's current tip rather
+/// than from wherever the last fetch left it. A base that is not one (`main`,
+/// a tag, a commit) is left alone. A failed fetch is an error: starting on a
+/// stale base is what this exists to prevent.
+async fn fetch_base(repo: &Path, base: &str) -> Result<(), PoolError> {
+    let Some((remote, branch)) = base.split_once('/') else {
+        return Ok(());
+    };
+    if !git(repo, &["remote"]).await?.lines().any(|r| r == remote) {
+        return Ok(());
+    }
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+    git(repo, &["fetch", "--quiet", remote, &refspec])
         .await
         .map(drop)
 }
@@ -307,5 +327,114 @@ fn failed(args: &[&str], output: &std::process::Output) -> PoolError {
     PoolError::Git {
         args: args.join(" "),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Test code asserts rather than propagating; see Rust code review.
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic_in_result_fn)]
+
+    use super::*;
+
+    fn sh(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// An `upstream` repo with one commit on `main`, and a `repo` cloned from it.
+    fn clone_of_upstream(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let (upstream, repo) = (root.join("upstream"), root.join("repo"));
+        std::fs::create_dir(&upstream).unwrap();
+        sh(&upstream, &["init", "-q", "-b", "main"]);
+        sh(&upstream, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        sh(
+            root,
+            &[
+                "clone",
+                "-q",
+                upstream.to_str().unwrap(),
+                repo.to_str().unwrap(),
+            ],
+        );
+        (upstream, repo)
+    }
+
+    #[tokio::test]
+    async fn a_remote_base_is_fetched_before_the_worktree_is_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let (upstream, repo) = clone_of_upstream(dir.path());
+        sh(
+            &upstream,
+            &["commit", "-q", "--allow-empty", "-m", "second"],
+        );
+        let tip = sh(&upstream, &["rev-parse", "main"]);
+        assert_ne!(
+            sh(&repo, &["rev-parse", "origin/main"]),
+            tip,
+            "starts stale"
+        );
+
+        let path = dir.path().join("wt");
+        prepare_worktree(&repo, "origin/main", &path, "ai/item")
+            .await
+            .unwrap();
+
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"]), tip);
+    }
+
+    #[tokio::test]
+    async fn a_local_base_is_used_as_it_is_without_touching_the_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let (upstream, repo) = clone_of_upstream(dir.path());
+        let local = sh(&repo, &["rev-parse", "main"]);
+        sh(
+            &upstream,
+            &["commit", "-q", "--allow-empty", "-m", "second"],
+        );
+        // A remote that cannot be reached would fail any fetch.
+        sh(&repo, &["remote", "set-url", "origin", "/nonexistent"]);
+
+        let path = dir.path().join("wt");
+        prepare_worktree(&repo, "main", &path, "ai/item")
+            .await
+            .unwrap();
+
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"]), local);
+    }
+
+    #[tokio::test]
+    async fn a_slashed_base_that_is_no_remote_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, repo) = clone_of_upstream(dir.path());
+        sh(&repo, &["branch", "release/1.0"]);
+        let local = sh(&repo, &["rev-parse", "release/1.0"]);
+
+        let path = dir.path().join("wt");
+        prepare_worktree(&repo, "release/1.0", &path, "ai/item")
+            .await
+            .unwrap();
+
+        assert_eq!(sh(&path, &["rev-parse", "HEAD"]), local);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_remote_fails_rather_than_starting_on_a_stale_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, repo) = clone_of_upstream(dir.path());
+        sh(&repo, &["remote", "set-url", "origin", "/nonexistent"]);
+
+        let path = dir.path().join("wt");
+        let result = prepare_worktree(&repo, "origin/main", &path, "ai/item").await;
+
+        assert!(result.is_err());
+        assert!(!path.exists(), "no worktree was cut");
     }
 }
