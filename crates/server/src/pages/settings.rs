@@ -189,6 +189,19 @@ pub(crate) fn settings(
                         }
                         button { "Save" }
                     }
+                    form.srow method="post" action="/settings/max-unreviewed-reworks" {
+                        div.sfield {
+                            label.f for="max_unreviewed_reworks" { "Hold after reworks no reviewer asked for" }
+                            input #max_unreviewed_reworks type="number" name="max_unreviewed_reworks" min="0" max=(MAX_TURNS) value=(settings.max_unreviewed_reworks);
+                            p.hint {
+                                "When an item has been reworked this many times in a row for merge conflicts, "
+                                "bot comments or failing checks alone, with no reviewer asking for changes, "
+                                "it goes on hold for you to look at. A review asking for changes starts the "
+                                "count again. 0 never holds."
+                            }
+                        }
+                        button { "Save" }
+                    }
                     form.srow method="post" action="/settings/suggestion-retention" {
                         div.sfield {
                             label.f for="days" { "Days to keep rejected suggestions" }

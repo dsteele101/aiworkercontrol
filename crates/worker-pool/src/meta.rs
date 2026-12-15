@@ -7,6 +7,10 @@ use work_queue::{META_SUFFIX, Queue, State, WorkItem};
 
 use crate::PoolError;
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// What the pool remembers about one item.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemMeta {
@@ -51,6 +55,10 @@ pub struct ItemMeta {
     /// conflict, is not answered yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answered_feedback: Option<String>,
+    /// Reworks queued in a row without a reviewer asking for changes: only
+    /// conflicts, bot comments or failing checks. Reset by a review.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unreviewed_reworks: u32,
     /// Whether checks were still running on the pull request's latest commit
     /// when it was last read, so its feedback is waiting for them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

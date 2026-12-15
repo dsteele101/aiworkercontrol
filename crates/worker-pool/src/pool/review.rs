@@ -220,6 +220,26 @@ impl Supervisor {
                     return Ok(None);
                 }
                 let kinds = feedback_kinds(&feedback);
+                // Main moving or a bot commenting on every push can keep a pull
+                // request in feedback no rework can finish. Stop and ask.
+                meta.unreviewed_reworks = if kinds.iter().any(|k| k == "review") {
+                    0
+                } else {
+                    meta.unreviewed_reworks + 1
+                };
+                let max = self.config().max_unreviewed_reworks;
+                if max > 0 && meta.unreviewed_reworks > max {
+                    meta.hold_reason = Some(format!(
+                        "{max} reworks in a row answered only {} and no reviewer \
+                         has asked for changes since: {url}",
+                        kinds.join(", ")
+                    ));
+                    meta.unreviewed_reworks = 0;
+                    meta.save(queue, ItemState::InReview, item)?;
+                    queue.transition(item, ItemState::InReview, ItemState::Hold)?;
+                    self.shared.changed();
+                    return Ok(None);
+                }
                 // A reviewer asking for changes may point at what the
                 // instructions should have said.
                 if kinds.iter().any(|k| k == "review") {
