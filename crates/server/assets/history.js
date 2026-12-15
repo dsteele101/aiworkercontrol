@@ -430,7 +430,10 @@
         el("td", {}, (t.backfilled && !t.commits ? "–" : t.commits) + " · " + (t.lines_added == null ? "–" : "+" + t.lines_added + "/−" + t.lines_removed)
           + (t.files_changed != null ? " · " + t.files_changed + " files" : "")),
         el("td", { class: "small" }, Object.entries(t.tool_calls).sort((a, b) => b[1] - a[1])
-          .slice(0, 5).map(([k, v]) => k + " " + v).join(", ") || "–"),
+          .slice(0, 5).map(([k, v]) => k + " " + v).join(", ") || "–",
+          !t.backfilled && el("a", { class: "pr", title: "Each call in this run, timed",
+            href: "/commands#" + new URLSearchParams({ run: item.project + "/" + item.item + "@" + t.started_at }) },
+          "timeline")),
         el("td", { class: "small" }, quotaRange(t)))));
   }
 

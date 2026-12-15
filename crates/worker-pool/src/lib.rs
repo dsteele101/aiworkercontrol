@@ -23,7 +23,9 @@
 //!
 //! Every run is also recorded in the work history (`history.jsonl`): who
 //! ran it, with which model and effort, how long it took, what it used and
-//! how it ended. [`Supervisor::history`] summarizes it per item.
+//! how it ended. [`Supervisor::history`] summarizes it per item. Each tool
+//! call an agent makes goes to a separate command log (`commands.jsonl`),
+//! timed from start to end, which [`Supervisor::commands`] reads back.
 //!
 //! Runs that fail for a reason within the agent's control are evaluated by
 //! an agent, which may suggest a lesson for the project's notes file
@@ -35,6 +37,7 @@
 
 mod agent;
 mod balance;
+mod commands;
 mod error;
 mod git;
 mod github;
@@ -50,6 +53,7 @@ mod suggestions;
 mod usage;
 
 pub use balance::{Balancing, Scheme};
+pub use commands::{CommandRecord, RESULT_LIMIT, SETUP_TOOL, TurnRef, command_key};
 pub use error::PoolError;
 pub use history::{
     Entry, EventKind, ItemEvent, ItemSummary, QuotaSpend, TurnOutcome, TurnReason, TurnRecord,

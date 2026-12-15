@@ -311,6 +311,7 @@ pub(crate) async fn run(
                         finished = Some((*ok, summary.clone()));
                     }
                     AgentEvent::ToolUse { .. }
+                    | AgentEvent::ToolResult { .. }
                     | AgentEvent::Notice(_)
                     | AgentEvent::Usage(_)
                     | AgentEvent::Model(_)

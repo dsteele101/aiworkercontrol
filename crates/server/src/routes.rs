@@ -38,6 +38,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/usage", get(usage_page))
         .route("/history", get(history_page))
         .route("/history.json", get(history_json))
+        .route("/commands", get(commands_page))
+        .route("/commands.json", get(commands_json))
         .route("/static/{name}", get(static_file))
         .route("/settings", get(settings_page))
         .route("/result", get(result))
@@ -162,6 +164,46 @@ async fn history_json(State(app): State<AppState>) -> Response {
     }
 }
 
+async fn commands_page(State(app): State<AppState>) -> Html<String> {
+    Html(pages::commands(app.take_notice()).into_string())
+}
+
+/// Every tool call in the command log, each with the key it is grouped
+/// under, for the commands page to draw.
+async fn commands_json(State(app): State<AppState>) -> Response {
+    #[derive(serde::Serialize)]
+    struct Call {
+        #[serde(flatten)]
+        record: worker_pool::CommandRecord,
+        key: String,
+    }
+    #[derive(serde::Serialize)]
+    struct Commands {
+        generated_at: u64,
+        commands: Vec<Call>,
+    }
+    match app.pool().commands() {
+        Ok(records) => {
+            let generated_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let commands = records
+                .into_iter()
+                .map(|record| Call {
+                    key: record.key(),
+                    record,
+                })
+                .collect();
+            axum::Json(Commands {
+                generated_at,
+                commands,
+            })
+            .into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 /// The stylesheet, the pages' scripts and the provider logos, compiled in
 /// so they work offline.
 async fn static_file(Path(name): Path<String>) -> Response {
@@ -174,6 +216,7 @@ async fn static_file(Path(name): Path<String>) -> Response {
         "app.js" => (include_bytes!("../assets/app.js"), JS),
         "chart.umd.js" => (include_bytes!("../assets/chart.umd.js"), JS),
         "history.js" => (include_bytes!("../assets/history.js"), JS),
+        "commands.js" => (include_bytes!("../assets/commands.js"), JS),
         "fallbacks.js" => (include_bytes!("../assets/fallbacks.js"), JS),
         "limits.js" => (include_bytes!("../assets/limits.js"), JS),
         "claude.svg" => (include_bytes!("../assets/providers/claude.svg"), SVG),

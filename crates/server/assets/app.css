@@ -444,6 +444,18 @@ table.turns th, table.turns td { font-size: 12px; }
 a.pr { margin-left: 8px; font-size: 12px; }
 .err { max-width: 40ch; }
 
+/* ---------- Commands page ---------- */
+.chart > div.chart-head { height: auto; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
+  justify-content: space-between; margin-bottom: 8px; }
+.chart-head h3 { margin: 0; }
+.chart-head select { width: auto; max-width: min(100%, 520px); }
+.chart.empty > div.chart-head::after { content: none; }
+.chart > div.timeline { height: auto; min-height: 160px; max-height: 560px; overflow-y: auto; }
+.timeline > div { position: relative; }
+table.calls code { overflow-wrap: anywhere; }
+pre.out { margin: 4px 0 10px; padding: 8px 10px; max-height: 260px; overflow: auto; background: var(--code);
+  border-radius: 7px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* ---------- Work page ---------- */
 .wsec { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; }
 .wsec .panel h2 { margin: 0 0 4px; display: flex; gap: 8px; align-items: center; }

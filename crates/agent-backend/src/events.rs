@@ -11,10 +11,25 @@ pub enum AgentEvent {
     Text(String),
     /// The agent used a tool.
     ToolUse {
+        /// The CLI's id for the call, which its [`AgentEvent::ToolResult`]
+        /// repeats; `None` when the CLI gives none.
+        id: Option<String>,
         /// The tool, e.g. `Bash` or `shell`.
         name: String,
         /// The salient argument: a command, a path, a query.
         detail: String,
+    },
+    /// A tool call finished. Not every CLI reports this: some report a call
+    /// only when it starts, and some (Kilo) only once it is done, in which
+    /// case its [`AgentEvent::ToolUse`] and this come together, without ids.
+    ToolResult {
+        /// The id of the [`AgentEvent::ToolUse`] it answers; `None` for the
+        /// call reported just before it.
+        id: Option<String>,
+        /// Whether the call succeeded.
+        ok: bool,
+        /// What the tool returned, or its error, when the CLI reports it.
+        output: Option<String>,
     },
     /// A non-fatal problem, or output that was not an event.
     Notice(String),
@@ -79,10 +94,23 @@ fn claude(v: &Value) -> Vec<AgentEvent> {
             .filter_map(|block| match str_at(block, "type") {
                 Some("text") => text_event(str_at(block, "text")),
                 Some("tool_use") => Some(AgentEvent::ToolUse {
+                    id: str_at(block, "id").map(str::to_string),
                     name: str_at(block, "name").unwrap_or_default().to_string(),
                     detail: tool_detail(block.get("input")),
                 }),
                 _ => None,
+            })
+            .collect(),
+        Some("user") => v
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|block| str_at(block, "type") == Some("tool_result"))
+            .map(|block| AgentEvent::ToolResult {
+                id: str_at(block, "tool_use_id").map(str::to_string),
+                ok: block.get("is_error").and_then(Value::as_bool) != Some(true),
+                output: result_text(block.get("content")),
             })
             .collect(),
         Some("rate_limit_event") => claude_usage(v).map(AgentEvent::Usage).into_iter().collect(),
@@ -171,8 +199,10 @@ fn claude_usage(v: &Value) -> Option<PlanUsage> {
 fn codex(v: &Value) -> Vec<AgentEvent> {
     let item = v.get("item");
     let item_type = item.and_then(|i| str_at(i, "type"));
+    let id = item.and_then(|i| str_at(i, "id")).map(str::to_string);
     let event = match (str_at(v, "type"), item_type) {
         (Some("item.started"), Some("command_execution")) => Some(AgentEvent::ToolUse {
+            id,
             name: "shell".into(),
             detail: item
                 .and_then(|i| str_at(i, "command"))
@@ -182,7 +212,27 @@ fn codex(v: &Value) -> Vec<AgentEvent> {
         (Some("item.completed"), Some("agent_message")) => {
             text_event(item.and_then(|i| str_at(i, "text")))
         }
+        (Some("item.completed"), Some("command_execution")) => Some(AgentEvent::ToolResult {
+            id,
+            ok: item
+                .and_then(|i| i.get("exit_code"))
+                .and_then(Value::as_i64)
+                .map_or(
+                    item.and_then(|i| str_at(i, "status")) != Some("failed"),
+                    |c| c == 0,
+                ),
+            output: item.and_then(|i| result_text(i.get("aggregated_output"))),
+        }),
+        (Some("item.completed"), Some("mcp_tool_call" | "web_search")) => {
+            Some(AgentEvent::ToolResult {
+                id,
+                ok: item.and_then(|i| str_at(i, "status")) != Some("failed"),
+                output: None,
+            })
+        }
+        // Reported only once applied, so it has no start to pair with.
         (Some("item.completed"), Some("file_change")) => Some(AgentEvent::ToolUse {
+            id: None,
             name: "edit".into(),
             detail: item
                 .and_then(|i| i.get("changes"))
@@ -194,6 +244,7 @@ fn codex(v: &Value) -> Vec<AgentEvent> {
                 .join(", "),
         }),
         (Some("item.started"), Some("mcp_tool_call")) => Some(AgentEvent::ToolUse {
+            id,
             name: item
                 .and_then(|i| str_at(i, "tool"))
                 .unwrap_or("mcp")
@@ -201,6 +252,7 @@ fn codex(v: &Value) -> Vec<AgentEvent> {
             detail: String::new(),
         }),
         (Some("item.started"), Some("web_search")) => Some(AgentEvent::ToolUse {
+            id,
             name: "web_search".into(),
             detail: item
                 .and_then(|i| str_at(i, "query"))
@@ -252,18 +304,35 @@ fn antigravity(v: &Value) -> Vec<AgentEvent> {
                 return Vec::new();
             };
             let tool = step.get("tool_info");
-            let event = match (str_at(step, "step_type"), str_at(step, "state")) {
-                (Some("tool"), Some("ACTIVE")) => Some(AgentEvent::ToolUse {
+            let id = step
+                .get("step_index")
+                .and_then(Value::as_u64)
+                .map(|i| i.to_string());
+            match (str_at(step, "step_type"), str_at(step, "state")) {
+                (Some("tool"), Some("ACTIVE")) => vec![AgentEvent::ToolUse {
+                    id,
                     name: str_at(step, "tool_name").unwrap_or_default().to_string(),
                     detail: tool_detail(tool.and_then(|t| t.get("parameters"))),
-                }),
-                (Some("tool"), Some("DONE")) => tool
-                    .and_then(|t| t.pointer("/error/message"))
-                    .and_then(Value::as_str)
-                    .map(|m| AgentEvent::Notice(m.to_string())),
-                _ => None,
-            };
-            event.into_iter().collect()
+                }],
+                (Some("tool"), Some("DONE")) => {
+                    let error = tool
+                        .and_then(|t| t.pointer("/error/message"))
+                        .and_then(Value::as_str);
+                    let output = error
+                        .map(str::to_string)
+                        .or_else(|| tool.and_then(|t| result_text(t.get("output"))));
+                    error
+                        .map(|m| AgentEvent::Notice(m.to_string()))
+                        .into_iter()
+                        .chain([AgentEvent::ToolResult {
+                            id,
+                            ok: error.is_none(),
+                            output,
+                        }])
+                        .collect()
+                }
+                _ => Vec::new(),
+            }
         }
         Some("result") => {
             let Some(result) = v.get("result") else {
@@ -323,6 +392,7 @@ fn freebuff(v: &Value) -> Vec<AgentEvent> {
         Some("started") => vec![AgentEvent::Status("Freebuff is working".into())],
         Some("text") => text_event(str_at(v, "text")).into_iter().collect(),
         Some("tool") => vec![AgentEvent::ToolUse {
+            id: None,
             name: str_at(v, "name").unwrap_or_default().to_string(),
             detail: str_at(v, "detail").unwrap_or_default().to_string(),
         }],
@@ -359,6 +429,7 @@ fn vibe(v: &Value) -> Vec<AgentEvent> {
             let title = str_at(v, "title").unwrap_or_default();
             let name = title.rsplit('.').next().unwrap_or(title);
             [AgentEvent::ToolUse {
+                id: None,
                 name: name.to_string(),
                 detail: tool_detail(v.pointer("/detail/input")),
             }]
@@ -380,14 +451,30 @@ fn kilo(v: &Value) -> Vec<AgentEvent> {
             .and_then(|t| text_event(Some(t)))
             .into_iter()
             .collect(),
-        Some("tool_use") => vec![AgentEvent::ToolUse {
-            name: v
-                .pointer("/part/tool")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            detail: tool_detail(v.pointer("/part/state/input")),
-        }],
+        // Reported once the call is done, with what it returned.
+        Some("tool_use") => {
+            let state = v.pointer("/part/state");
+            let status = state.and_then(|s| str_at(s, "status"));
+            let ended = matches!(status, Some("completed" | "error"));
+            let output =
+                state.and_then(|s| result_text(s.get("output").or_else(|| s.get("error"))));
+            [AgentEvent::ToolUse {
+                id: None,
+                name: v
+                    .pointer("/part/tool")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                detail: tool_detail(state.and_then(|s| s.get("input"))),
+            }]
+            .into_iter()
+            .chain(ended.then(|| AgentEvent::ToolResult {
+                id: None,
+                ok: status == Some("completed"),
+                output,
+            }))
+            .collect()
+        }
         Some("error") => {
             let message = v
                 .pointer("/error/data/message")
@@ -402,6 +489,22 @@ fn kilo(v: &Value) -> Vec<AgentEvent> {
 
 fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
+}
+
+/// A tool's output as text: a string, or the text of a list of content
+/// blocks; `None` when it is empty.
+fn result_text(content: Option<&Value>) -> Option<String> {
+    let text = match content? {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| str_at(b, "text"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 fn text_event(text: Option<&str>) -> Option<AgentEvent> {
@@ -485,6 +588,7 @@ mod tests {
             parse_all(Cli::Vibe, &VIBE_RUN),
             vec![
                 AgentEvent::ToolUse {
+                    id: None,
                     name: "bash".into(),
                     detail: "echo hi".into()
                 },
@@ -500,14 +604,26 @@ mod tests {
                 Cli::Kilo,
                 &[
                     r#"{"type":"tool_use","part":{"tool":"bash","state":{"input":{"command":"ls"}}}}"#,
+                    r#"{"type":"tool_use","part":{"tool":"read","state":{"status":"error","input":{"file_path":"a.md"},"error":"no read tool"}}}"#,
                     r#"{"type":"text","part":{"text":"Done"}}"#,
                     r#"{"type":"error","error":{"data":{"message":"bad key"}}}"#,
                 ],
             ),
             [
                 AgentEvent::ToolUse {
+                    id: None,
                     name: "bash".into(),
                     detail: "ls".into()
+                },
+                AgentEvent::ToolUse {
+                    id: None,
+                    name: "read".into(),
+                    detail: "a.md".into()
+                },
+                AgentEvent::ToolResult {
+                    id: None,
+                    ok: false,
+                    output: Some("no read tool".into())
                 },
                 AgentEvent::Text("Done".into()),
                 AgentEvent::Notice("bad key".into()),
@@ -543,6 +659,7 @@ mod tests {
         assert_eq!(
             parse_line(Cli::Vibe, line),
             vec![AgentEvent::ToolUse {
+                id: None,
                 name: "write_file".into(),
                 detail: "hello.txt".into()
             }]
@@ -618,9 +735,40 @@ mod tests {
         assert_eq!(
             parse_line(Cli::Claude, line),
             vec![AgentEvent::ToolUse {
+                id: None,
                 name: "Bash".into(),
                 detail: "cargo test".into()
             }]
+        );
+    }
+
+    #[test]
+    fn claude_tool_result_answers_its_call() {
+        // From `claude -p` 2.1.302, trimmed to the fields read.
+        let lines = [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cargo test"}}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":[{"type":"text","text":"test result: FAILED"}],"is_error":true}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_2","type":"tool_result","content":"  "}]}}"#,
+        ];
+        assert_eq!(
+            parse_all(Cli::Claude, &lines),
+            vec![
+                AgentEvent::ToolUse {
+                    id: Some("toolu_1".into()),
+                    name: "Bash".into(),
+                    detail: "cargo test".into()
+                },
+                AgentEvent::ToolResult {
+                    id: Some("toolu_1".into()),
+                    ok: false,
+                    output: Some("test result: FAILED".into())
+                },
+                AgentEvent::ToolResult {
+                    id: Some("toolu_2".into()),
+                    ok: true,
+                    output: None
+                },
+            ]
         );
     }
 
@@ -631,8 +779,14 @@ mod tests {
             parse_all(Cli::Antigravity, &AGY_RUN),
             vec![
                 AgentEvent::ToolUse {
+                    id: Some("2".into()),
                     name: "view_file".into(),
                     detail: "/spec/NOTE.md".into()
+                },
+                AgentEvent::ToolResult {
+                    id: Some("2".into()),
+                    ok: true,
+                    output: Some("2 lines, 21 bytes".into())
                 },
                 AgentEvent::Metrics(RunMetrics {
                     input_tokens: Some(24_507),
@@ -660,6 +814,11 @@ mod tests {
             parse_all(Cli::Antigravity, &lines),
             vec![
                 AgentEvent::Notice("permission denied".into()),
+                AgentEvent::ToolResult {
+                    id: None,
+                    ok: false,
+                    output: Some("permission denied".into())
+                },
                 AgentEvent::Finished {
                     ok: false,
                     summary: Some("not signed in".into())
@@ -687,6 +846,7 @@ mod tests {
     fn codex_items() {
         let lines = [
             r#"{"type":"item.started","item":{"id":"1","type":"command_execution","command":"bash -lc ls","status":"in_progress"}}"#,
+            r#"{"type":"item.completed","item":{"id":"1","type":"command_execution","command":"bash -lc ls","aggregated_output":"no such file\n","exit_code":2,"status":"failed"}}"#,
             r#"{"type":"item.completed","item":{"id":"2","type":"file_change","changes":[{"path":"a.rs","kind":"update"},{"path":"b.rs","kind":"add"}]}}"#,
             r#"{"type":"item.completed","item":{"id":"3","type":"agent_message","text":"Done"}}"#,
             r#"{"type":"turn.failed","error":{"message":"quota"}}"#,
@@ -695,10 +855,17 @@ mod tests {
             parse_all(Cli::Codex, &lines),
             vec![
                 AgentEvent::ToolUse {
+                    id: Some("1".into()),
                     name: "shell".into(),
                     detail: "bash -lc ls".into()
                 },
+                AgentEvent::ToolResult {
+                    id: Some("1".into()),
+                    ok: false,
+                    output: Some("no such file".into())
+                },
                 AgentEvent::ToolUse {
+                    id: None,
                     name: "edit".into(),
                     detail: "a.rs, b.rs".into()
                 },

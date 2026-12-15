@@ -26,6 +26,7 @@ use work_queue::{ClaimOrder, Queue, State as ItemState, WorkItem};
 
 use crate::agent;
 use crate::balance::Picker;
+use crate::commands::{CommandLog, CommandRecord};
 use crate::history::{self, ItemSummary, Ledger};
 use crate::usage::{self, UsageMap};
 use crate::{
@@ -105,6 +106,7 @@ struct Shared {
     wake: Notify,
     usage_file: PathBuf,
     ledger: Ledger,
+    command_log: CommandLog,
     /// Held while a project's suggestions are read, changed and saved, so
     /// evaluations finishing together do not overwrite one another.
     notes_lock: Mutex<()>,
@@ -128,6 +130,7 @@ impl Supervisor {
         review::recover_orphans(&queue)?;
         let usage_file = usage::path(&queue);
         let ledger = Ledger::new(&queue);
+        let command_log = CommandLog::new(&queue);
         let state = State {
             usage: usage::load(&usage_file),
             ..State::default()
@@ -143,6 +146,7 @@ impl Supervisor {
                 wake: Notify::new(),
                 usage_file,
                 ledger,
+                command_log,
                 notes_lock: Mutex::new(()),
             }),
         })
@@ -247,6 +251,11 @@ impl Supervisor {
             }
         }
         Ok(items)
+    }
+
+    /// Every tool call agents have made, oldest first, from the command log.
+    pub fn commands(&self) -> Result<Vec<CommandRecord>, PoolError> {
+        self.shared.command_log.load()
     }
 
     /// The work queue the pool takes items from.

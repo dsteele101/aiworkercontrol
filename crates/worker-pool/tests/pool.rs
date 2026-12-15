@@ -152,10 +152,11 @@ case "$prompt" in
 esac
 draft=$(printf '%s\n' "$prompt" | sed -n 's/.* to \(\/[^:]*\/\.pr\/[^:]*\.md\):.*/\1/p' | head -n 1)
 if [ -n "$draft" ]; then printf 'feat: fix the thing\n\nBody text.\n' > "$draft"; fi
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git commit"}}]}}'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git commit"}}]}}'
 echo fixed > fixed.txt
 git add fixed.txt
 git -c user.name=t -c user.email=t@example.com commit -qm "fix: the thing" >&2
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"1 file changed"}]}}'
 echo '{"type":"result","is_error":false,"result":"Fixed the thing","total_cost_usd":0.5,"usage":{"input_tokens":100,"output_tokens":20}}'
 "#;
 
@@ -361,6 +362,23 @@ async fn closes_successful_items_and_holds_failed_ones() {
         Some("agent failed: could not do it")
     );
     assert_eq!(summary("idle.txt").failures["no_commits"], 1);
+
+    // Its tool call, timed and tied to its turn, is in the command log.
+    let commands = pool.commands().unwrap();
+    let call = commands.iter().find(|c| c.turn.item == "good.txt").unwrap();
+    assert_eq!(
+        (call.tool.as_str(), call.command.as_str()),
+        ("Bash", "git commit")
+    );
+    assert_eq!(call.key(), "git commit");
+    assert_eq!(
+        (call.turn.turn, call.turn.turn_started_at),
+        (1, turn.started_at)
+    );
+    assert_eq!(call.turn.model.as_deref(), Some("claude-test-1"));
+    assert_eq!(call.ok, Some(true));
+    assert_eq!(call.result.as_deref(), Some("1 file changed"));
+    assert!(call.ended_at_ms >= Some(call.started_at_ms) && call.duration_ms.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
