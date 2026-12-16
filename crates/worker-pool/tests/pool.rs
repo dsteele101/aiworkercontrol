@@ -348,6 +348,18 @@ async fn closes_successful_items_and_holds_failed_ones() {
         (1, 1, 1)
     );
     assert_eq!(good.tool_calls["Bash"], 1);
+    // It was seen waiting, running, then closed; a closed item stops counting.
+    assert_eq!(
+        good.stage_s.keys().copied().collect::<Vec<_>>(),
+        vec![worker_pool::Stage::Queued, worker_pool::Stage::Running]
+    );
+    let bad = summary("bad.txt");
+    assert!(bad.stage_s.contains_key(&worker_pool::Stage::Hold));
+    let ledger = fs::read_to_string(fx.root.join("work/history.jsonl")).unwrap();
+    assert!(
+        ledger.contains(r#""kind":"stage""#) && ledger.contains(r#""stage":"closed""#),
+        "{ledger}"
+    );
     assert!(good.queued_at.is_some());
     let turn = &good.records[0];
     assert_eq!(turn.reason, TurnReason::First);

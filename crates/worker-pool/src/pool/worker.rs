@@ -50,6 +50,8 @@ impl Shared {
 
     pub(super) async fn worker(self: Arc<Self>, id: usize) {
         loop {
+            // Whatever the last run did to its item, or others did meanwhile.
+            self.track_stages();
             if self.retire(id) {
                 self.changed();
                 return;
@@ -59,7 +61,10 @@ impl Shared {
                 self.changed();
             }
             match claimed {
-                Ok(Some(claim)) => self.carry_out(id, claim).await,
+                Ok(Some(claim)) => {
+                    self.track_stages();
+                    self.carry_out(id, claim).await;
+                }
                 Ok(None) => self.idle().await,
                 Err(e) => {
                     self.lock().last_error = Some(e.to_string());
@@ -342,7 +347,7 @@ impl Shared {
 
     /// Adds `entry` to the work history. The history is a record, not part
     /// of the work, so a failure to write it is shown but stops nothing.
-    fn record_entry(&self, entry: &Entry) {
+    pub(super) fn record_entry(&self, entry: &Entry) {
         if let Err(e) = self.ledger.append(entry) {
             self.lock().last_error = Some(format!("work history: {e}"));
         }

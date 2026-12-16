@@ -18,7 +18,7 @@ use work_queue::Queue;
 
 pub use summary::{ItemSummary, QuotaSpend, summarize};
 
-use crate::PoolError;
+use crate::{ItemMeta, PoolError};
 
 /// The file's name, in the queue's root.
 const HISTORY_FILE: &str = "history.jsonl";
@@ -193,6 +193,55 @@ pub struct ItemEvent {
     pub detail: Option<String>,
 }
 
+/// Where an item is in its life, as finely as the pool can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// Waiting in `open` for a worker.
+    Queued,
+    /// An agent is working on it.
+    Running,
+    /// Its pull request is waiting for checks to finish.
+    CiRunning,
+    /// Its pull request is waiting for a reviewer.
+    InReview,
+    /// Feedback is queued, waiting for a worker to rework it.
+    ChangesRequested,
+    /// Set aside for a person.
+    Hold,
+    /// Done.
+    Closed,
+}
+
+impl Stage {
+    /// The stage of an item in `state` with `meta`.
+    pub fn of(state: work_queue::State, meta: &ItemMeta) -> Self {
+        use work_queue::State;
+        match state {
+            State::Open => Self::Queued,
+            State::InProgress => Self::Running,
+            State::Hold => Self::Hold,
+            State::Closed => Self::Closed,
+            State::InReview if meta.needs_rework.is_some() => Self::ChangesRequested,
+            State::InReview if meta.ci_running => Self::CiRunning,
+            State::InReview => Self::InReview,
+        }
+    }
+}
+
+/// An item entering a [`Stage`]; it stays there until the next change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageChange {
+    /// The item's project.
+    pub project: String,
+    /// The item's file name.
+    pub item: String,
+    /// When it entered the stage, in Unix seconds.
+    pub at: u64,
+    /// The stage it entered.
+    pub stage: Stage,
+}
+
 /// One line of the ledger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -201,6 +250,8 @@ pub enum Entry {
     Turn(Box<TurnRecord>),
     /// A change outside a turn.
     Event(ItemEvent),
+    /// An item entered a stage.
+    Stage(StageChange),
 }
 
 /// The ledger file.

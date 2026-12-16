@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use agent_backend::{Provider, UsageWindow};
 use serde::Serialize;
 
-use super::{Entry, EventKind, TurnOutcome, TurnReason, TurnRecord};
+use super::{Entry, EventKind, Stage, TurnOutcome, TurnReason, TurnRecord};
 
 /// Plan usage a provider's runs on an item took, in percentage points of
 /// the provider's session and weekly allowances.
@@ -74,6 +74,10 @@ pub struct ItemSummary {
     pub review_wait_s: u64,
     /// From the first push for review to the merge.
     pub time_to_merge_s: Option<u64>,
+    /// Seconds spent in each stage, from the stage changes noted since the
+    /// pool began tracking them; the stage it is in now counts up to now.
+    /// Time before then, or while the pool was off, is not in it.
+    pub stage_s: BTreeMap<Stage, u64>,
     /// Input tokens, as the CLIs count them.
     pub input_tokens: u64,
     /// Output tokens.
@@ -111,6 +115,7 @@ pub fn summarize(entries: &[Entry], now: u64) -> Vec<ItemSummary> {
         let key = match entry {
             Entry::Turn(t) => (t.project.as_str(), t.item.as_str()),
             Entry::Event(e) => (e.project.as_str(), e.item.as_str()),
+            Entry::Stage(c) => (c.project.as_str(), c.item.as_str()),
         };
         by_item.entry(key).or_default().push(entry);
     }
@@ -122,6 +127,7 @@ pub fn summarize(entries: &[Entry], now: u64) -> Vec<ItemSummary> {
             entries.sort_by_key(|e| match e {
                 Entry::Turn(t) => t.started_at,
                 Entry::Event(e) => e.at,
+                Entry::Stage(c) => c.at,
             });
             one(project, item, &entries, now)
         })
@@ -137,8 +143,16 @@ fn one(project: &str, item: &str, entries: &[&Entry], now: u64) -> Option<ItemSu
     let mut waiting_since: Option<u64> = None;
     let mut first_review: Option<u64> = None;
     let mut merged_at = None;
+    let mut stage_s: BTreeMap<Stage, u64> = BTreeMap::new();
+    let mut in_stage: Option<(Stage, u64)> = None;
     for entry in entries {
         match entry {
+            Entry::Stage(c) => {
+                if let Some((stage, since)) = in_stage {
+                    *stage_s.entry(stage).or_default() += c.at.saturating_sub(since);
+                }
+                in_stage = Some((c.stage, c.at));
+            }
             Entry::Turn(t) => {
                 if let Some(since) = waiting_since.take() {
                     review_wait_s += t.started_at.saturating_sub(since);
@@ -174,6 +188,12 @@ fn one(project: &str, item: &str, entries: &[&Entry], now: u64) -> Option<ItemSu
                 | EventKind::IssueClosed => {}
             },
         }
+    }
+    // A closed item stays so; only the others are still spending time.
+    if let Some((stage, since)) = in_stage
+        && stage != Stage::Closed
+    {
+        *stage_s.entry(stage).or_default() += now.saturating_sub(since);
     }
     if finished.is_none()
         && let Some(since) = waiting_since
@@ -211,6 +231,7 @@ fn one(project: &str, item: &str, entries: &[&Entry], now: u64) -> Option<ItemSu
         time_to_merge_s: first_review
             .zip(merged_at)
             .map(|(pushed, merged)| merged.saturating_sub(pushed)),
+        stage_s,
         input_tokens: 0,
         output_tokens: 0,
         cache_read_tokens: 0,
@@ -462,6 +483,65 @@ mod tests {
         assert_eq!(window_points(window(10, 1), window(14, 1)), 4);
         assert_eq!(window_points(window(14, 1), window(10, 1)), 0);
         assert_eq!(window_points(None, window(10, 1)), 0);
+    }
+
+    fn stage(at: u64, stage: Stage) -> Entry {
+        Entry::Stage(crate::history::StageChange {
+            project: "p".into(),
+            item: "a.txt".into(),
+            at,
+            stage,
+        })
+    }
+
+    #[test]
+    fn time_in_each_stage_adds_up_across_visits() {
+        let entries = [
+            stage(70, Stage::Queued),
+            stage(100, Stage::Running),
+            stage(160, Stage::CiRunning),
+            stage(200, Stage::InReview),
+            stage(300, Stage::ChangesRequested),
+            stage(310, Stage::Running),
+            stage(350, Stage::CiRunning),
+            stage(400, Stage::Closed),
+            Entry::Turn(Box::new(turn(
+                100,
+                60,
+                TurnOutcome::Review,
+                TurnReason::First,
+            ))),
+        ];
+        let [s] = summarize(&entries, 9000).try_into().unwrap();
+        assert_eq!(
+            s.stage_s,
+            BTreeMap::from([
+                (Stage::Queued, 30),
+                (Stage::Running, 60 + 40),
+                (Stage::CiRunning, 40 + 50),
+                (Stage::InReview, 100),
+                (Stage::ChangesRequested, 10),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_current_stage_counts_up_to_now() {
+        let entries = [
+            stage(100, Stage::Running),
+            stage(160, Stage::InReview),
+            Entry::Turn(Box::new(turn(
+                100,
+                60,
+                TurnOutcome::Review,
+                TurnReason::First,
+            ))),
+        ];
+        let [s] = summarize(&entries, 400).try_into().unwrap();
+        assert_eq!(
+            s.stage_s,
+            BTreeMap::from([(Stage::Running, 60), (Stage::InReview, 240)])
+        );
     }
 
     #[test]

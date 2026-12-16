@@ -182,6 +182,17 @@
     for (const key of FILTER_KEYS) filters[key] = params.get(key) || "";
   }
 
+  // ---------- time in each stage ----------
+  const STAGES = [
+    ["queued", "queued"], ["running", "running"], ["ci_running", "CI running"],
+    ["in_review", "in review"], ["changes_requested", "changes requested"], ["hold", "on hold"],
+  ];
+  // "queued 2m · running 14m · ..." for the stages the item spent time in.
+  function stageText(stageS) {
+    return STAGES.filter(([key]) => stageS && stageS[key])
+      .map(([key, label]) => label + " " + fmtDur(stageS[key])).join(" · ");
+  }
+
   // ---------- summary figures ----------
   function renderStats(rows) {
     const items = rows.map((r) => r.item);
@@ -206,6 +217,11 @@
       ["Median time to merge", fmtDur(median(ttm)), "first push for review to merge; backfilled items left out"],
       ["Agent time", fmtDur(sum(turns.map((t) => t.duration_ms)) / 1000),
         "review wait " + fmtDur(sum(items.filter((i) => !i.backfilled).map((i) => i.review_wait_s)))],
+      ["Time in stages", fmtDur(sum(items.map((i) => sum(Object.values(i.stage_s || {}))))),
+        stageText(STAGES.reduce((total, [key]) => {
+          total[key] = sum(items.map((i) => (i.stage_s || {})[key] || 0));
+          return total;
+        }, {})) || "none tracked yet"],
       ["Tokens in / out", fmtTokens(sum(turns.map((t) => t.metrics.input_tokens || 0)))
         + " / " + fmtTokens(sum(turns.map((t) => t.metrics.output_tokens || 0))),
         fmtTokens(sum(turns.map((t) => t.metrics.cache_read_tokens || 0))) + " read from cache"],
@@ -480,6 +496,8 @@
             "Queued " + fmtTime(item.queued_at) + " · waited " + fmtDur(item.queue_wait_s) + " to start"
             + (item.finished_at ? " · finished " + fmtTime(item.finished_at) : "")
             + (item.time_to_merge_s != null ? " · merged " + fmtDur(item.time_to_merge_s) + " after the first push" : "")),
+          stageText(item.stage_s)
+            ? el("div", { class: "muted small" }, "Time in stages: " + stageText(item.stage_s)) : null,
           turnTable(item, turns))));
       }
     }
