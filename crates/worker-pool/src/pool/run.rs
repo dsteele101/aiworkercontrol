@@ -64,15 +64,20 @@ pub(super) fn cut(text: &str, limit: usize) -> String {
     }
 }
 
-/// Fast-forwards a rework's worktree to its pull request's branch, just
-/// fetched, and checks that it then holds `pushed_head`, the head the
-/// feedback is about. Returns why the rework cannot go ahead, if it cannot:
-/// the branches have diverged, or the head is not on the branch.
+/// Brings a rework's worktree up to its pull request's branch, just fetched,
+/// and checks that it then holds `pushed_head`, the head the feedback is
+/// about. Commits the worktree has that never reached the pull request (a
+/// push that failed) are replayed on top of it. Returns why the rework cannot
+/// go ahead, if it cannot: the replay conflicts, or the head is not on the
+/// branch.
 async fn catch_up(worktree: &Path, pushed_head: &str) -> Result<Option<String>, PoolError> {
     if let Err(e) = git::merge_fetched(worktree).await {
-        return Ok(Some(format!(
-            "its branch cannot be brought up to the pull request's: {e}"
-        )));
+        let replayed = git::rebase_onto_fetched(worktree).await;
+        if !matches!(replayed, Ok(true)) {
+            return Ok(Some(format!(
+                "its branch cannot be brought up to the pull request's: {e}"
+            )));
+        }
     }
     if !git::contains(worktree, pushed_head).await? {
         return Ok(Some(format!(

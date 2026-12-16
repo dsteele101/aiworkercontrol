@@ -2548,9 +2548,10 @@ async fn a_rework_builds_on_what_a_maintainer_pushed_to_its_branch() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rework_whose_branch_diverged_from_the_pull_request_is_held() {
+async fn a_rework_replays_commits_that_never_reached_the_pull_request() {
     let mut fx = fixture(&[("good.txt", "Fix it")], 1);
     let bare = with_pull_requests(&mut fx);
+    with_committer(&fx);
     let (pool, item, _) = reviewed_item(&fx).await;
     let fixup = push_as_maintainer(&fx, &bare, "ai/good");
     // A commit left in the worktree that never reached the pull request.
@@ -2575,20 +2576,21 @@ async fn a_rework_whose_branch_diverged_from_the_pull_request_is_held() {
     pool.start();
     let queue = pool.queue().clone();
     wait_for(&pool, |s| {
-        idle(s) && queue.list(State::Hold).unwrap().len() == 1
+        idle(s)
+            && queue.list(State::InReview).unwrap().len() == 1
+            && pool.meta(State::InReview, &item).unwrap().turns == 2
     })
     .await;
     pool.stop();
 
-    let meta = pool.meta(State::Hold, &item).unwrap();
-    let reason = meta.hold_reason.unwrap();
-    assert!(
-        reason.starts_with("its branch cannot be brought up to the pull request's"),
-        "{reason}"
+    let meta = pool.meta(State::InReview, &item).unwrap();
+    assert_eq!(meta.hold_reason, None);
+    // The unpushed commit was replayed on top of the maintainer's, and the
+    // rework went on top of both.
+    assert_eq!(
+        git_out(&bare, &["log", "--format=%s", "-4", "ai/good"]),
+        "fix: address review\nchore: unpushed\ndocs: maintainer fixup\nfix: the thing"
     );
-    // Nothing was run, and nothing on the pull request was replaced.
-    assert!(!fx.root.join("bin/rework-prompt.txt").exists());
-    assert_eq!(git_out(&bare, &["rev-parse", "ai/good"]), fixup);
 }
 
 /// Has a maintainer push a commit onto `ai/good` in the `bare` fork while
