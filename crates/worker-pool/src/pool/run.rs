@@ -115,6 +115,10 @@ async fn push_rework(
     Ok(true)
 }
 
+/// How much of an agent's closing message goes in the error when it commits
+/// nothing.
+const NO_COMMITS_SAID: usize = 400;
+
 /// Whether the run may end without adding a commit. A rework may: the
 /// feedback can be wrong, already addressed, or beyond the branch (a CI
 /// outage), and the agent then rightly changes nothing. It must say so in a
@@ -233,7 +237,30 @@ impl Shared {
         let added = git::own_commits(&worktree, &since, own_remote).await?;
         let unchanged = added.is_empty();
         if unchanged && !may_leave_unchanged(kind, &outcome) {
-            return Err(PoolError::NoCommits(branch));
+            // Say what happened, in the error that lands in the hold reason
+            // and the history: the agent often declines on purpose, and its
+            // own closing words are the only record of why.
+            let mut why = branch;
+            match git::uncommitted(&worktree).await {
+                Ok(0) => why.push_str(" (no changes left in the worktree)"),
+                Ok(n) => {
+                    let _ = write!(why, " ({n} uncommitted paths left in the worktree)");
+                }
+                Err(_) => {}
+            }
+            if let Some(said) = outcome
+                .summary()
+                .map(|s| {
+                    cut(
+                        &s.split_whitespace().collect::<Vec<_>>().join(" "),
+                        NO_COMMITS_SAID,
+                    )
+                })
+                .filter(|s| !s.is_empty())
+            {
+                let _ = write!(why, ": the agent said: {said}");
+            }
+            return Err(PoolError::NoCommits(why));
         }
         if !unchanged {
             // The size of the change is a nicety; a failure to count it

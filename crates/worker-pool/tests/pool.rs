@@ -319,7 +319,7 @@ async fn closes_successful_items_and_holds_failed_ones() {
             ("bad.txt".into(), "agent failed: could not do it".into()),
             (
                 "idle.txt".into(),
-                "agent finished without committing to ai/idle".into()
+                "agent finished without committing to ai/idle (no changes left in the worktree): the agent said: looked around".into()
             ),
         ]
     );
@@ -1298,7 +1298,7 @@ async fn upstream_commits_fetched_onto_the_branch_are_not_its_work() {
         held(&pool),
         vec![(
             "stale.txt".into(),
-            "agent finished without committing to ai/stale".into()
+            "agent finished without committing to ai/stale (no changes left in the worktree): the agent said: nothing to fix on upstream main".into()
         )]
     );
     let calls = fs::read_to_string(fx.root.join("bin/gh.calls")).unwrap_or_default();
