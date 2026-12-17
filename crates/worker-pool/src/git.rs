@@ -294,6 +294,13 @@ pub(crate) async fn own_commits(
     Ok(out.lines().map(str::to_string).collect())
 }
 
+/// How many paths in the worktree have changes that are not committed,
+/// untracked files included.
+pub(crate) async fn uncommitted(worktree: &Path) -> Result<usize, PoolError> {
+    let out = git(worktree, &["status", "--porcelain"]).await?;
+    Ok(out.lines().count())
+}
+
 /// What the worktree's `HEAD` changed since `base`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct DiffStat {
