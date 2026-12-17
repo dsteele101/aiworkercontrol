@@ -27,7 +27,7 @@ use work_queue::{ClaimOrder, Queue, State as ItemState, WorkItem};
 use crate::agent;
 use crate::balance::Picker;
 use crate::commands::{CommandLog, CommandRecord};
-use crate::history::{self, ItemSummary, Ledger};
+use crate::history::{self, Entry as LedgerEntry, ItemSummary, Ledger, Stage, StageChange};
 use crate::usage::{self, UsageMap};
 use crate::{
     Activity, Balancing, ItemMeta, PoolError, PoolSnapshot, Project, UsageLimits, WorkerStatus,
@@ -113,6 +113,9 @@ struct Shared {
     usage_file: PathBuf,
     ledger: Ledger,
     command_log: CommandLog,
+    /// The stage each item was last recorded entering, so only changes reach
+    /// the ledger. Held for a whole scan, so scans do not interleave.
+    stages: Mutex<BTreeMap<(String, String), Stage>>,
     /// Held while a project's suggestions are read, changed and saved, so
     /// evaluations finishing together do not overwrite one another.
     notes_lock: Mutex<()>,
@@ -137,6 +140,13 @@ impl Supervisor {
         let usage_file = usage::path(&queue);
         let ledger = Ledger::new(&queue);
         let command_log = CommandLog::new(&queue);
+        // Items keep the stage the ledger last saw them in across restarts.
+        let mut stages = BTreeMap::new();
+        for entry in ledger.load()? {
+            if let LedgerEntry::Stage(c) = entry {
+                stages.insert((c.project, c.item), c.stage);
+            }
+        }
         let state = State {
             usage: usage::load(&usage_file),
             ..State::default()
@@ -153,6 +163,7 @@ impl Supervisor {
                 usage_file,
                 ledger,
                 command_log,
+                stages: Mutex::new(stages),
                 notes_lock: Mutex::new(()),
             }),
         })
@@ -327,6 +338,49 @@ impl Shared {
     fn changed(&self) {
         self.version.send_modify(|v| *v = v.wrapping_add(1));
         self.wake.notify_waiters();
+    }
+
+    /// Notes, in the work history, every item that has entered a new stage
+    /// since the last look: its state or its pull request's status changed.
+    /// Closed items are only followed from a stage already seen, so an old
+    /// backlog is not written out all at once.
+    fn track_stages(&self) {
+        let mut seen = self.stages.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = unix_now();
+        for state in ItemState::ALL {
+            let Ok(items) = self.queue.list(state) else {
+                continue;
+            };
+            for item in items {
+                let meta = if state == ItemState::Closed {
+                    ItemMeta::default()
+                } else {
+                    ItemMeta::load(&self.queue, state, &item).unwrap_or_default()
+                };
+                let stage = Stage::of(state, &meta);
+                let key = (item.project.clone(), item.file.clone());
+                match seen.get(&key) {
+                    Some(last) if *last == stage => continue,
+                    None if state == ItemState::Closed => continue,
+                    _ => {}
+                }
+                seen.insert(key, stage);
+                self.record_entry(&LedgerEntry::Stage(StageChange {
+                    project: item.project,
+                    item: item.file,
+                    at,
+                    stage,
+                }));
+            }
+        }
+    }
+
+    /// [`changed`](Self::changed), after noting any stage change in the
+    /// history: for the places that move items or update their pull request
+    /// status.
+    fn touched(&self) {
+        self.track_stages();
+        self.changed();
     }
 
     fn spawn_missing(self: &Arc<Self>) {

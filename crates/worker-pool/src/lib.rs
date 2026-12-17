@@ -56,8 +56,8 @@ pub use balance::{Balancing, Scheme};
 pub use commands::{CommandRecord, RESULT_LIMIT, SETUP_TOOL, TurnRef, command_key};
 pub use error::PoolError;
 pub use history::{
-    Entry, EventKind, ItemEvent, ItemSummary, QuotaSpend, TurnOutcome, TurnReason, TurnRecord,
-    summarize,
+    Entry, EventKind, ItemEvent, ItemSummary, QuotaSpend, Stage, StageChange, TurnOutcome,
+    TurnReason, TurnRecord, summarize,
 };
 pub use issues::{IssueOrder, IssueSource};
 pub use limits::{ProviderLimits, Span, StopHit, UsageLimits};

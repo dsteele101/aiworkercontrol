@@ -76,6 +76,7 @@ impl Supervisor {
                     .filter(|e| match e {
                         Entry::Turn(t) => t.project == item.project && t.item == item.file,
                         Entry::Event(e) => e.project == item.project && e.item == item.file,
+                        Entry::Stage(c) => c.project == item.project && c.item == item.file,
                     })
                     .collect();
                 for entry in plan(&item, &facts, &known) {
@@ -156,7 +157,7 @@ fn plan(item: &WorkItem, facts: &Facts, known: &[&Entry]) -> Vec<Entry> {
         .iter()
         .filter_map(|e| match e {
             Entry::Turn(t) => Some(t.turn),
-            Entry::Event(_) => None,
+            Entry::Event(_) | Entry::Stage(_) => None,
         })
         .collect();
     let first_real = known
@@ -300,7 +301,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 Entry::Turn(t) => Some(&**t),
-                Entry::Event(_) => None,
+                Entry::Event(_) | Entry::Stage(_) => None,
             })
             .collect()
     }

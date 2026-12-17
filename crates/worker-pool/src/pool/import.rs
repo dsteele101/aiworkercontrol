@@ -89,7 +89,7 @@ impl Supervisor {
             return Err(e);
         }
         self.shared.record(&item, EventKind::Imported, None);
-        self.shared.changed();
+        self.shared.touched();
         Ok(item)
     }
 
@@ -199,7 +199,7 @@ impl Supervisor {
         }
         self.shared
             .record(&item, EventKind::Imported, Some(issue.url));
-        self.shared.changed();
+        self.shared.touched();
         Ok(item)
     }
 
@@ -221,7 +221,7 @@ impl Supervisor {
             }
         }
         if !added.is_empty() {
-            self.shared.changed();
+            self.shared.touched();
         }
         (added, errors)
     }

@@ -46,7 +46,7 @@ impl Supervisor {
             }
         }
         if !changes.is_empty() {
-            self.shared.changed();
+            self.shared.touched();
         }
         Ok(changes)
     }
@@ -87,7 +87,7 @@ impl Supervisor {
         let gh = github::program(self.config().cli_dir.as_deref());
         let change = self.check_item(&gh, item, true).await?;
         if change.is_some() {
-            self.shared.changed();
+            self.shared.touched();
         }
         Ok(change)
     }
@@ -298,7 +298,7 @@ impl Supervisor {
         }
         queue.transition(item, ItemState::Hold, ItemState::Closed)?;
         self.shared.record(item, EventKind::Closed, None);
-        self.shared.changed();
+        self.shared.touched();
         Ok(())
     }
 
@@ -352,7 +352,7 @@ impl Supervisor {
             self.check_item(&gh, item, config.follow_all_comments)
                 .await?;
         }
-        self.shared.changed();
+        self.shared.touched();
         Ok(())
     }
 }
