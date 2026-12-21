@@ -48,6 +48,19 @@ pub struct Project {
     pub issues: Option<IssueSource>,
 }
 
+impl Project {
+    /// The GitHub repository (`owner/name`) issues about the project are
+    /// opened in: that of its issue source when it is on GitHub, else the
+    /// one its pull requests go to. `None` when it has neither.
+    pub fn issue_repo(&self) -> Option<String> {
+        self.issues
+            .as_ref()
+            .and_then(|s| crate::issues::github_repo(&s.url))
+            .or_else(|| self.pr.as_ref().map(|pr| pr.repo.clone()))
+            .filter(|r| !r.is_empty())
+    }
+}
+
 /// How finished work is published: pushed to a remote, then proposed in a
 /// GitHub pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -142,6 +142,9 @@ fn icon(name: &str) -> Markup {
             r#"<path d="M10.3 4.2 2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z"/><path d="M12 9.5v4M12 17h.01"/>"#
         }
         "check" => r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#,
+        "external" => {
+            r#"<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>"#
+        }
         "clock" => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#,
         "zap" => r#"<path d="M13 2.5 4.5 13.5H12l-1 8 8.5-11H12z"/>"#,
         "play" => r#"<path d="M7.5 5v14l11-7z"/>"#,

@@ -239,6 +239,7 @@ fn plan(item: &WorkItem, facts: &Facts, known: &[&Entry]) -> Vec<Entry> {
                 (Some(report), 1) => commits_in(report),
                 _ => 0,
             },
+            findings: None,
             lines_added: None,
             lines_removed: None,
             files_changed: None,

@@ -54,6 +54,17 @@ with the item.
 - **Plan usage limits:** warning levels, and a stop level, each for the current window and the week, at which the app fails
   over to the next provider or pauses. You can override a stop from the dashboard.
 - **Live dashboard:** per-worker activity with timers, results, and usage.
+- **Research mode:** put some of the workers in research mode and they study a
+  project instead of taking items: they read it, build and run it, try it out,
+  and report findings, each with a kind and a severity, guided by a focus you
+  write for every project and one for each. They are told what is already
+  queued, done or open in the issue tracker, and findings with the same title
+  are dropped. Findings are listed on the Suggestions page, most severe first,
+  apart from the instruction suggestions; making one a work item drops it in
+  `work/open/` for the other workers. A run's time limit, findings per run,
+  findings allowed to wait, and the pauses after a failed or fruitless run are
+  settings. Every run is in the history, and the Usage page sums up what
+  research took of each plan over the last week.
 - **Safety:** agents that hang are stopped along with their whole process tree,
   and the server listens on loopback only.
 

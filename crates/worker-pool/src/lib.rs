@@ -32,6 +32,12 @@
 //! ([`NOTES_FILE`]); [`Supervisor::suggestions`]
 //! lists them for the user to accept, reject or comment on.
 //!
+//! Workers can also be put in research mode ([`Research`]): instead of
+//! taking items they study a project, run it and try it out, and report
+//! findings, which [`Supervisor::findings`] lists for the user to turn into
+//! work items or reject. Each research run is recorded in the work history
+//! too, under the project's [`RESEARCH_ITEM`].
+//!
 //! Once a closed item's branch is merged, [`Supervisor::clean_up_merged`]
 //! removes its worktree and branch to free the space.
 
@@ -48,6 +54,7 @@ mod meta;
 mod pool;
 mod project;
 mod prompt;
+mod research;
 mod status;
 mod suggestions;
 mod usage;
@@ -56,8 +63,8 @@ pub use balance::{Balancing, Scheme};
 pub use commands::{CommandRecord, RESULT_LIMIT, SETUP_TOOL, TurnRef, command_key};
 pub use error::PoolError;
 pub use history::{
-    Entry, EventKind, ItemEvent, ItemSummary, QuotaSpend, Stage, StageChange, TurnOutcome,
-    TurnReason, TurnRecord, summarize,
+    Entry, EventKind, ItemEvent, ItemSummary, QuotaSpend, RESEARCH_ITEM, Stage, StageChange,
+    TurnOutcome, TurnReason, TurnRecord, summarize,
 };
 pub use issues::{IssueOrder, IssueSource};
 pub use limits::{ProviderLimits, Span, StopHit, UsageLimits};
@@ -67,6 +74,11 @@ pub use pool::{
     DEFAULT_SUGGESTION_RETENTION, PoolConfig, ReviewChange, Supervisor,
 };
 pub use project::{DEFAULT_BUILD_JOBS, Project, PullRequests};
+pub use research::{
+    DEFAULT_FINDINGS_PER_RUN, DEFAULT_MAX_PENDING_FINDINGS, DEFAULT_RESEARCH_FAILURE_PAUSE_MINUTES,
+    DEFAULT_RESEARCH_IDLE_PAUSE_MINUTES, DEFAULT_RESEARCH_TIME_LIMIT_MINUTES, FiledIssue, Finding,
+    FindingKind, FindingStatus, ProjectFindings, Research, ResearchSpend, Severity,
+};
 pub use status::{ActiveJob, Activity, PoolSnapshot, WorkerStatus};
 pub use suggestions::{
     Author, NOTES_FILE, NotesVersion, ProjectSuggestions, Remark, Suggestion, SuggestionStatus,

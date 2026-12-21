@@ -10,7 +10,7 @@
     deepseek: "Deepseek", open_router: "OpenRouter", open_ai_compatible: "OpenAI-compatible" };
   const STATES = { open: "open", inprogress: "in progress", inreview: "in review",
     closed: "closed", hold: "on hold" };
-  const OUTCOMES = ["review", "closed", "hold", "failed"];
+  const OUTCOMES = ["review", "closed", "hold", "reported", "failed"];
   const FILTER_KEYS = ["q", "project", "provider", "model", "effort", "state", "from", "to"];
   // The run-length chart's lines: label, color and how a day's lengths become a point.
   const DURATION_SERIES = {
@@ -33,6 +33,10 @@
   const providerName = (p) => PROVIDERS[p] || p;
   const modelLabel = (t) => t.models.length ? t.models.join(" + ")
     : (t.model_requested || "unreported");
+  // An item's state for filtering and sorting; a project's research runs are
+  // kept under an item of their own, never in the queue.
+  const stateOf = (item) => item.research ? "research" : (item.state || "removed");
+  const itemLabel = (item) => item.research ? item.project + " · research" : item.project + "/" + item.item;
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
   function el(tag, attrs, ...children) {
@@ -123,7 +127,7 @@
     const out = [];
     for (const item of data.items) {
       if (filters.project && item.project !== filters.project) continue;
-      if (filters.state && (item.state || "removed") !== filters.state) continue;
+      if (filters.state && stateOf(item) !== filters.state) continue;
       if (q && !haystack(item).includes(q)) continue;
       const turns = item.records.filter(turnMatches);
       if (!turns.length) continue;
@@ -148,7 +152,8 @@
     fillSelect("f-model", uniq(turns.flatMap((t) => t.models.length ? t.models : [t.model_requested]))
       .map((v) => [v, v]), "All models");
     fillSelect("f-effort", uniq(turns.map((t) => t.effort || "default")).map((v) => [v, v]), "All efforts");
-    fillSelect("f-state", [...Object.entries(STATES), ["removed", "removed from queue"]], "All states");
+    fillSelect("f-state", [...Object.entries(STATES), ["removed", "removed from queue"],
+      ["research", "research runs"]], "All states");
   }
 
   function bindFilters() {
@@ -195,6 +200,9 @@
 
   // ---------- summary figures ----------
   function renderStats(rows) {
+    // Research runs are counted in their own figure, not as bodies of work.
+    const research = rows.filter((r) => r.item.research).flatMap((r) => r.turns);
+    rows = rows.filter((r) => !r.item.research);
     const items = rows.map((r) => r.item);
     const turns = rows.flatMap((r) => r.turns);
     const finished = items.filter((i) => i.finished);
@@ -230,6 +238,11 @@
       ["Change size", "+" + fmtNum(sum(turns.map((t) => t.lines_added || 0))) + " / −"
         + fmtNum(sum(turns.map((t) => t.lines_removed || 0))),
         fmtNum(sum(turns.map((t) => t.commits))) + " commits"],
+      ["Research runs", fmtNum(research.length),
+        fmtNum(sum(research.map((t) => t.findings || 0))) + " new findings, "
+          + research.filter((t) => t.outcome === "failed").length + " failed, "
+          + fmtDur(sum(research.map((t) => t.duration_ms)) / 1000) + ", "
+          + fmtCost(sum(research.map((t) => t.metrics.cost_micro_usd || 0)))],
     ];
     $("stats").replaceChildren(...stats.map(([label, value, note]) =>
       el("div", { class: "stat" }, el("div", { class: "muted" }, label),
@@ -332,7 +345,7 @@
     ] } });
 
     draw("c-outcomes", { type: "doughnut", data: { labels: OUTCOMES,
-      datasets: [{ backgroundColor: [PALETTE[0], PALETTE[2], PALETTE[1], PALETTE[3]], borderColor: css("--panel"),
+      datasets: [{ backgroundColor: [PALETTE[0], PALETTE[2], PALETTE[1], PALETTE[4], PALETTE[3]], borderColor: css("--panel"),
         data: OUTCOMES.map((o) => turns.filter((t) => t.outcome === o).length) }] } });
 
     const failures = new Map();
@@ -341,7 +354,7 @@
     draw("c-failures", { counts: true, type: "bar", legend: false, data: { labels: kinds.map((k) => k[0]),
       datasets: [{ label: "Failed runs", backgroundColor: PALETTE[3], data: kinds.map((k) => k[1]) }] } });
 
-    const finished = rows.map((r) => r.item).filter((i) => i.finished);
+    const finished = rows.map((r) => r.item).filter((i) => i.finished && !i.research);
     const bins = [1, 2, 3, 4, 5];
     draw("c-turns-per-item", { counts: true, type: "bar", legend: false, data: {
       labels: bins.map((b) => b === 5 ? "5+" : String(b)),
@@ -390,8 +403,8 @@
 
   // ---------- items table ----------
   const COLUMNS = [
-    ["item", "Item", (r) => r.item.project + "/" + r.item.item],
-    ["state", "State", (r) => r.item.state || "removed"],
+    ["item", "Item", (r) => itemLabel(r.item)],
+    ["state", "State", (r) => stateOf(r.item)],
     ["turns", "Runs", (r) => r.turns.length],
     ["providers", "Providers", (r) => [...new Set(r.turns.map((t) => providerName(t.provider)))].join(", ")],
     ["models", "Models", (r) => [...new Set(r.turns.map(modelLabel))].join(", ")],
@@ -405,6 +418,7 @@
   ];
 
   function stateCell(item) {
+    if (item.research) return el("span", { class: "ok", title: "This project's research runs" }, "research");
     if (item.finished === "merged") return el("span", { class: "ok" }, "merged");
     if (item.finished === "closed") return el("span", { class: "ok" }, "closed");
     const s = item.state ? STATES[item.state] : "removed";
@@ -439,7 +453,7 @@
         el("td", {}, (known(t) ? "" : "~") + fmtTime(t.started_at)),
         el("td", {}, known(t) ? fmtDur(t.agent_ms / 1000) + " / " + fmtDur(t.duration_ms / 1000) : "unknown"),
         el("td", {}, el("span", { class: t.outcome === "failed" ? "bad" : t.outcome === "hold" ? "warn" : "ok" },
-          t.outcome), t.stalled && el("span", { class: "tag" }, "stalled"), t.refunded && el("span", { class: "tag" }, "refunded"),
+          t.outcome + (t.findings != null ? " (" + t.findings + " new)" : "")), t.stalled && el("span", { class: "tag" }, "stalled"), t.refunded && el("span", { class: "tag" }, "refunded"),
           t.error && el("div", { class: "muted small err" }, (t.failure ? t.failure + ": " : "") + t.error)),
         el("td", { class: "num" }, fmtNum(t.metrics.input_tokens) + " / " + fmtNum(t.metrics.output_tokens)),
         el("td", { class: "num" }, t.metrics.cost_micro_usd != null ? fmtCost(t.metrics.cost_micro_usd) : "–"),
@@ -473,7 +487,7 @@
       body.push(el("tr", { class: "row", tabindex: "0", "aria-expanded": String(isOpen),
         onclick: () => { isOpen ? open.delete(id) : open.add(id); renderTable(rows); },
         onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } } },
-        el("td", {}, (isOpen ? "▾ " : "▸ "), id, item.backfilled && el("span", { class: "tag",
+        el("td", {}, (isOpen ? "▾ " : "▸ "), itemLabel(item), item.backfilled && el("span", { class: "tag",
           title: "Made up afterwards from the item's files; times and sizes are estimates" }, "backfilled"),
           item.pr_url && item.pr_url.startsWith("https://") && el("a", { href: item.pr_url, target: "_blank",
             rel: "noopener", class: "pr", onclick: (e) => e.stopPropagation() }, "PR")),
@@ -492,10 +506,12 @@
         el("td", { class: "small" }, quotaText(item))));
       if (isOpen) {
         body.push(el("tr", { class: "detail" }, el("td", { colspan: COLUMNS.length },
-          el("div", { class: "muted small" },
-            "Queued " + fmtTime(item.queued_at) + " · waited " + fmtDur(item.queue_wait_s) + " to start"
-            + (item.finished_at ? " · finished " + fmtTime(item.finished_at) : "")
-            + (item.time_to_merge_s != null ? " · merged " + fmtDur(item.time_to_merge_s) + " after the first push" : "")),
+          el("div", { class: "muted small" }, item.research
+            ? "Research runs on " + item.project + ": " + item.findings + " new findings in all. "
+            : "Queued " + fmtTime(item.queued_at) + " · waited " + fmtDur(item.queue_wait_s) + " to start"
+              + (item.finished_at ? " · finished " + fmtTime(item.finished_at) : "")
+              + (item.time_to_merge_s != null ? " · merged " + fmtDur(item.time_to_merge_s) + " after the first push" : ""),
+            item.research ? el("a", { href: "/suggestions#research" }, "See the findings") : null),
           stageText(item.stage_s)
             ? el("div", { class: "muted small" }, "Time in stages: " + stageText(item.stage_s)) : null,
           turnTable(item, turns))));

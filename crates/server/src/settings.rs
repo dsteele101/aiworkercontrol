@@ -10,7 +10,7 @@ use agent_backend::{Auth, ConfigError, ModelOption, Provider, ProviderConfig};
 use serde::{Deserialize, Serialize};
 use worker_pool::{
     Balancing, ClaimOrder, DEFAULT_MAX_UNREVIEWED_REWORKS, DEFAULT_STALL_AFTER, PoolConfig,
-    Project, UsageLimits,
+    Project, Research, UsageLimits,
 };
 
 use crate::ServerError;
@@ -73,6 +73,10 @@ pub struct Settings {
     /// The order in which new items are taken from `open`.
     #[serde(default)]
     pub claim_order: ClaimOrder,
+    /// How many workers research projects instead of taking items, and
+    /// what they look at.
+    #[serde(default)]
+    pub research: Research,
 }
 
 /// The default for [`Settings::suggestion_retention_days`].
@@ -254,6 +258,7 @@ impl Default for Settings {
             follow_ci_logs: false,
             max_unreviewed_reworks: DEFAULT_MAX_UNREVIEWED_REWORKS,
             claim_order: ClaimOrder::default(),
+            research: Research::default(),
         }
     }
 }
@@ -387,6 +392,7 @@ impl Settings {
             follow_ci_logs: self.follow_ci_logs,
             max_unreviewed_reworks: self.max_unreviewed_reworks,
             claim_order: self.claim_order,
+            research: self.research.clone(),
         }
     }
 }

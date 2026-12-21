@@ -30,15 +30,37 @@ pub(crate) struct Outcome {
     /// Stopped by the watchdog: no output and next to no CPU use for the
     /// stall time, e.g. a background wait that can never end.
     pub stalled: bool,
-    /// Stopped because its provider went past the stop level.
-    pub halted: bool,
+    /// Stopped from outside before it ended, and why.
+    pub halted: Option<Halt>,
+}
+
+/// Why a run was stopped from outside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Halt {
+    /// Its provider went past the stop level.
+    Limit,
+    /// It ran for as long as it was allowed to.
+    TimeLimit(Duration),
+}
+
+impl Halt {
+    /// The note written into the run's log.
+    fn note(self) -> String {
+        match self {
+            Self::Limit => "its provider went past the stop level".to_string(),
+            Self::TimeLimit(limit) => format!(
+                "it reached its time limit of {} minutes",
+                limit.as_secs() / 60
+            ),
+        }
+    }
 }
 
 impl Outcome {
     /// Success: a clean exit and no failure reported by the agent. A stalled
     /// run succeeds only if its last turn did, i.e. it hung after its work.
     pub fn succeeded(&self) -> bool {
-        if self.halted {
+        if self.halted.is_some() {
             return false;
         }
         if self.stalled {
@@ -177,14 +199,15 @@ async fn converse(
 /// Runs `run`, logging its output to `log` and passing each event to
 /// `on_event`. A run that writes nothing for `stall_after` while its whole
 /// process tree uses under 1% of a CPU in that time is stopped as stalled.
-/// A run is also stopped, whatever it is doing, once `halt` completes.
+/// A run is also stopped, whatever it is doing, once `halt` completes, for
+/// the reason it gives.
 pub(crate) async fn run(
     run: &Invocation,
     cli: Cli,
     cli_dir: Option<&Path>,
     log: &Path,
     stall_after: Duration,
-    halt: impl Future<Output = ()>,
+    halt: impl Future<Output = Halt>,
     mut on_event: impl FnMut(AgentEvent),
 ) -> Result<Outcome, PoolError> {
     let program = match cli_dir {
@@ -255,7 +278,7 @@ pub(crate) async fn run(
     let mut finished = None;
     let mut last_text = None;
     let mut stalled = false;
-    let mut halted = false;
+    let mut halted = None;
     tokio::pin!(halt);
     let read = async {
         let Some(stdout) = stdout else {
@@ -267,10 +290,10 @@ pub(crate) async fn run(
         loop {
             let line = tokio::select! {
                 line = lines.next_line() => line.map_err(PoolError::io("read", log))?,
-                () = &mut halt, if !halted => {
-                    halted = true;
+                why = &mut halt, if halted.is_none() => {
+                    halted = Some(why);
                     log_file
-                        .write_all(b"\n--- stopped: its provider went past the stop level ---\n")
+                        .write_all(format!("\n--- stopped: {} ---\n", why.note()).as_bytes())
                         .await
                         .map_err(PoolError::io("write", log))?;
                     if let Some(pid) = pid {
@@ -508,5 +531,54 @@ impl Drop for ProcessGroup {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Test code asserts rather than propagating; see Rust code review.
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic_in_result_fn)]
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_halt_stops_the_run_and_the_log_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("run.log");
+        let invocation = Invocation {
+            program: "sh".into(),
+            args: vec!["-c".into(), "sleep 30".into()],
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            cwd: None,
+            stdin: None,
+            answer_marker: None,
+        };
+        let limit = Duration::from_secs(120);
+        let started = Instant::now();
+
+        let outcome = run(
+            &invocation,
+            Cli::Claude,
+            None,
+            &log,
+            Duration::from_secs(600),
+            async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                Halt::TimeLimit(limit)
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(outcome.halted, Some(Halt::TimeLimit(limit)));
+        assert!(!outcome.succeeded());
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            text.contains("--- stopped: it reached its time limit of 2 minutes ---"),
+            "{text}"
+        );
     }
 }

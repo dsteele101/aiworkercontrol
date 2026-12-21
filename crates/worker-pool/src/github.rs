@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::PoolError;
+use crate::{FiledIssue, PoolError};
 
 /// A pull request's title and description.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -565,6 +565,35 @@ pub(crate) fn is_issue_url(url: &str) -> bool {
 pub(crate) async fn comment_on_issue(gh: &Path, url: &str, body: &str) -> Result<(), PoolError> {
     run(gh, &["issue", "comment", url, "--body", body]).await?;
     Ok(())
+}
+
+/// Opens an issue titled `title` in the GitHub repository `repo`
+/// (`owner/name`) and returns it.
+pub(crate) async fn create_issue(
+    gh: &Path,
+    repo: &str,
+    title: &str,
+    body: &str,
+) -> Result<FiledIssue, PoolError> {
+    let args = [
+        "issue", "create", "--repo", repo, "--title", title, "--body", body,
+    ];
+    let out = run(gh, &args).await?;
+    // `gh` prints the new issue's link last.
+    out.lines()
+        .map(str::trim)
+        .rfind(|l| is_issue_url(l))
+        .and_then(|url| {
+            let number = url.rsplit('/').next()?.parse().ok()?;
+            Some(FiledIssue {
+                number,
+                url: url.to_string(),
+            })
+        })
+        .ok_or_else(|| PoolError::GitHub {
+            args: format!("issue create --repo {repo}"),
+            stderr: format!("no issue link in its output: {}", out.trim()),
+        })
 }
 
 /// Closes the GitHub issue at `url`, as completed.

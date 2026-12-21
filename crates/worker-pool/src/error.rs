@@ -135,6 +135,9 @@ pub enum PoolError {
     /// The run was stopped because its provider went past the stop level.
     #[error("stopped: {0} went past its plan-usage stop level")]
     ProviderLimit(&'static str),
+    /// A run went on past its time limit, in minutes, and was stopped.
+    #[error("stopped: the run reached its time limit of {0} minutes")]
+    TimeLimit(u64),
     /// The agent finished without committing anything on its branch.
     #[error("agent finished without committing to {0}")]
     NoCommits(String),
@@ -148,6 +151,17 @@ pub enum PoolError {
     /// The suggestion is not in a state the action applies to.
     #[error("suggestion {0} cannot be changed that way now")]
     SuggestionState(u32),
+    /// No research finding of the project has this number.
+    #[error("there is no research finding {0}")]
+    NoFinding(u32),
+    /// The research finding is not in a state that allows the change.
+    #[error("research finding {0} cannot be changed that way now")]
+    FindingState(u32),
+    /// The project names no GitHub repository to open issues in.
+    #[error(
+        "{0} has no GitHub repository to open issues in: give it a GitHub issue source or a pull request repository"
+    )]
+    NoIssueRepo(String),
     /// The project's notes file has no version with this number.
     #[error("the notes file has no version {0}")]
     NoNotesVersion(u32),

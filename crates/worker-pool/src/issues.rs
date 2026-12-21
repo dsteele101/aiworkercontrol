@@ -332,6 +332,14 @@ fn issue_link(link: &str) -> Option<(Tracker, u64)> {
     Some((tracker, number))
 }
 
+/// `owner/name` of the GitHub repository behind a repository or issues
+/// link, if it is one on github.com.
+pub(crate) fn github_repo(link: &str) -> Option<String> {
+    Tracker::parse(link)
+        .filter(|t| t.forge == Forge::GitHub && t.host.eq_ignore_ascii_case("github.com"))
+        .map(|t| t.path)
+}
+
 /// `owner/name` of the repository a link to an issue is in, if it is one on
 /// a known service's layout.
 pub(crate) fn linked_repo(link: &str) -> Option<String> {

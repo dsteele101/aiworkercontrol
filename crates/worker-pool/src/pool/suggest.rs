@@ -219,7 +219,7 @@ impl Supervisor {
         Ok(())
     }
 
-    fn named_project(&self, name: &str) -> Result<Project, PoolError> {
+    pub(super) fn named_project(&self, name: &str) -> Result<Project, PoolError> {
         self.config()
             .projects
             .into_iter()
@@ -509,7 +509,7 @@ impl Shared {
             config.cli_dir.as_deref(),
             &log,
             config.stall_after,
-            std::future::pending(),
+            std::future::pending::<agent::Halt>(),
             |_| {},
         );
         let outcome = tokio::time::timeout(EVALUATION_TIMEOUT, run)

@@ -963,6 +963,62 @@ async fn history_json_summarizes_the_ledger() {
 }
 
 #[tokio::test]
+async fn an_ended_research_run_opens_in_the_inspector() {
+    let app = app_with_suggestion();
+    let (status, page) = app.get("/?item=demo%2F.research-1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page.contains(r#"aria-label="Research inspector""#),
+        "{page}"
+    );
+    assert!(page.contains("This research run has ended."), "{page}");
+    assert!(page.contains(r#"href="/history#state=research""#), "{page}");
+    // A plain item that is not in the queue opens nothing.
+    let (_, page) = app.get("/?item=demo%2Fa.txt").await;
+    assert!(!page.contains("Research inspector"), "{page}");
+}
+
+#[tokio::test]
+async fn research_runs_are_in_the_history_and_on_the_usage_page() {
+    let app = app();
+    let (_, page) = app.get("/usage").await;
+    assert!(page.contains("Research, last 7 days"), "{page}");
+    assert!(page.contains("No research runs."), "{page}");
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let turn = format!(
+        r#"{{"kind":"turn","project":"demo","item":".research","turn":1,"reason":"research","provider":"anthropic","fallback":false,"started_at":{now},"ended_at":{now},"duration_ms":600000,"agent_ms":590000,"outcome":"reported","metrics":{{"cost_micro_usd":1500000}},"commits":0,"findings":3,"quota_before":{{"session":{{"percent":10,"resets_at":4000000000}},"weekly":{{"percent":20,"resets_at":4000000000}}}},"quota_after":{{"session":{{"percent":14,"resets_at":4000000000}},"weekly":{{"percent":22,"resets_at":4000000000}}}}}}"#
+    );
+    fs::write(
+        app.dir.path().join("work/history.jsonl"),
+        format!("{turn}\n"),
+    )
+    .unwrap();
+    let (_, body) = app.get("/history.json").await;
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let item = &json["items"][0];
+    assert_eq!(item["research"], true);
+    assert_eq!(item["findings"], 3);
+    assert_eq!(item["records"][0]["outcome"], "reported");
+
+    let (_, page) = app.get("/usage").await;
+    let at = page.find("Research, last 7 days").unwrap();
+    let section = &page[at..];
+    assert!(section.contains("<td class=\"num\">3</td>"), "{section}");
+    assert!(section.contains("$1.50"), "{section}");
+    assert!(
+        section.contains("<td class=\"num\">4</td>"),
+        "session points: {section}"
+    );
+    // The page's own refresh does not read the history.
+    let (_, live) = app.get("/usage?live=1").await;
+    assert!(!live.contains("Research, last 7 days"), "{live}");
+}
+
+#[tokio::test]
 async fn commands_page_loads_its_scripts_from_the_app() {
     let app = app();
     let (status, body) = app.get("/commands").await;
@@ -1363,4 +1419,255 @@ async fn a_saved_project_can_be_edited_keeping_its_token() {
     assert_eq!((issues.limit, issues.token.as_deref()), (5, Some("tok")));
     let (_, page) = app.get("/settings").await;
     assert!(page.contains("Saved project demo."), "{page}");
+}
+
+/// [`app_with_suggestion`], plus one pending research finding for `demo`.
+fn app_with_finding() -> App {
+    let app = app_with_suggestion();
+    let dir = app.dir.path().join("work/research");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("demo.json"),
+        r#"{"next_id": 1, "findings": [{
+            "id": 1, "title": "Save loses the file", "kind": "bug",
+            "detail": "Saving twice drops the first edit.", "evidence": "clicked save twice",
+            "found_by": "Anthropic (Claude)", "created_at": 1700000000, "status": "pending"}, {
+            "id": 2, "title": "Crash on start", "kind": "reliability", "severity": "critical",
+            "detail": "It panics.", "found_by": "Anthropic (Claude)", "created_at": 1700000500,
+            "status": "pending"}]}"#,
+    )
+    .unwrap();
+    app
+}
+
+#[tokio::test]
+async fn a_finding_opens_as_an_issue_then_joins_the_queue_or_not() {
+    let mut app = app_with_finding();
+    // With no GitHub repository, the button says where to set one.
+    let (_, page) = app.get("/suggestions").await;
+    assert!(page.contains("in Settings to open issues\"><svg"), "{page}");
+    assert!(!page.contains(r#"action="/research/file""#), "{page}");
+
+    let mut settings = app.saved();
+    settings.projects[0].pr = Some(worker_pool::PullRequests {
+        push_remote: "origin".into(),
+        repo: "up/repo".into(),
+        base: "main".into(),
+        draft: false,
+    });
+    settings.save(app.dir.path()).unwrap();
+    app.state = AppState::new(app.dir.path(), PORT).unwrap();
+    let gh = app.dir.path().join("no-clis/gh");
+    fs::write(
+        &gh,
+        "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/gh.calls\"\n\
+         [ \"$1 $2\" = 'issue create' ] || exit 1\n\
+         echo https://github.com/up/repo/issues/12\n",
+    )
+    .unwrap();
+    fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let (_, page) = app.get("/suggestions").await;
+    assert!(page.contains(r#"action="/research/file""#), "{page}");
+    assert!(page.contains("Open it as an issue in up/repo"), "{page}");
+
+    let status = app
+        .post(
+            "/research/file",
+            "project=demo&id=1&comment=Check+autosave.",
+        )
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let calls = fs::read_to_string(app.dir.path().join("no-clis/gh.calls")).unwrap();
+    assert!(
+        calls.contains("--repo up/repo --title Save loses the file"),
+        "{calls}"
+    );
+    assert!(calls.contains("Check autosave."), "{calls}");
+    let (_, page) = app.get("/suggestions").await;
+    assert!(page.contains("Opened finding 1 as issue #12"), "{page}");
+    assert!(
+        page.contains(r#"href="https://github.com/up/repo/issues/12""#),
+        "{page}"
+    );
+    assert!(page.contains("Add to work queue"), "{page}");
+    assert!(page.contains("Leave as issue"), "{page}");
+    // Nothing is queued yet.
+    assert!(!app.dir.path().join("work/open/demo/issue-12.txt").exists());
+
+    app.post("/research/leave-issue", "project=demo&id=1").await;
+    let (_, page) = app.get("/suggestions").await;
+    assert!(page.contains("Left as issues (1)"), "{page}");
+    assert!(!page.contains("Leave as issue<"), "{page}");
+
+    app.post("/research/queue-issue", "project=demo&id=1").await;
+    let text = fs::read_to_string(app.dir.path().join("work/open/demo/issue-12.txt")).unwrap();
+    assert!(
+        text.starts_with("Resolve issue #12: Save loses the file"),
+        "{text}"
+    );
+    let (_, page) = app.get("/suggestions").await;
+    assert!(
+        page.contains("now the work item demo/issue-12.txt"),
+        "{page}"
+    );
+    assert!(page.contains("1 made into work items"), "{page}");
+    assert!(!page.contains("Left as issues"), "{page}");
+}
+
+#[tokio::test]
+async fn research_settings_are_saved_from_the_form_and_the_stepper() {
+    let app = app_with_suggestion();
+    let (_, page) = app.get("/suggestions").await;
+    assert!(page.contains(r#"action="/research""#), "{page}");
+    assert!(page.contains("Research mode is off."), "{page}");
+
+    let status = app
+        .post(
+            "/research",
+            "workers=1&project=demo&instructions=Try+the+login+page.%0D%0A&back=suggestions",
+        )
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let research = app.saved().research;
+    assert_eq!(research.workers, 1);
+    assert_eq!(research.project.as_deref(), Some("demo"));
+    assert_eq!(research.instructions, "Try the login page.");
+    let (_, page) = app.get("/suggestions").await;
+    assert!(page.contains("Try the login page.</textarea>"), "{page}");
+    assert!(page.contains("All 1 workers research"), "{page}");
+
+    // The dashboard's stepper changes the count and keeps the rest.
+    let (_, dashboard) = app.get("/").await;
+    assert!(dashboard.contains("Fewer research workers"), "{dashboard}");
+    app.post("/research", "workers=0").await;
+    let research = app.saved().research;
+    assert_eq!(research.workers, 0);
+    assert_eq!(research.instructions, "Try the login page.");
+
+    app.post("/research", "workers=1&project=nope").await;
+    assert_eq!(
+        app.saved().research.workers,
+        0,
+        "an unknown project is refused"
+    );
+    app.post("/research", "workers=1&project=").await;
+    assert_eq!(app.saved().research.project, None);
+}
+
+#[tokio::test]
+async fn research_limits_are_saved_and_kept_in_range() {
+    let app = app_with_suggestion();
+    let (_, page) = app.get("/suggestions").await;
+    assert!(
+        page.contains("Limits: 90 minutes a run, 8 findings a run, 20 waiting at most"),
+        "{page}"
+    );
+
+    app.post(
+        "/research",
+        "workers=1&instructions=&time_limit_minutes=0&findings_per_run=3&max_pending=40\
+         &failure_pause_minutes=5&idle_pause_minutes=0",
+    )
+    .await;
+    let research = app.saved().research;
+    assert_eq!(research.time_limit_minutes, 0);
+    assert_eq!(research.findings_per_run, 3);
+    assert_eq!(research.max_pending, 40);
+    assert_eq!(research.failure_pause_minutes, 5);
+    assert_eq!(research.idle_pause_minutes, 0);
+    let (_, page) = app.get("/suggestions").await;
+    assert!(
+        page.contains("Limits: no time limit, 3 findings a run, 40 waiting at most"),
+        "{page}"
+    );
+
+    app.post("/research", "workers=1&findings_per_run=0").await;
+    assert_eq!(app.saved().research.findings_per_run, 3, "out of range");
+    let (_, page) = app.get("/suggestions").await;
+    assert!(
+        page.contains("Findings per run must be from 1 to 50"),
+        "{page}"
+    );
+    // The stepper leaves the limits alone.
+    app.post("/research", "workers=0").await;
+    assert_eq!(app.saved().research.max_pending, 40);
+}
+
+#[tokio::test]
+async fn each_project_can_have_a_research_focus_of_its_own() {
+    let app = app_with_suggestion();
+    let (_, page) = app.get("/suggestions").await;
+    assert!(page.contains(r#"action="/research/focus""#), "{page}");
+
+    let status = app
+        .post("/research/focus", "project=demo&focus=+Try+saving.%0D%0A")
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(app.saved().research.focus_for("demo"), "Try saving.");
+    let (_, page) = app.get("/suggestions").await;
+    assert!(
+        page.contains("Saved the research focus for demo."),
+        "{page}"
+    );
+    assert!(page.contains("Try saving.</textarea>"), "{page}");
+    assert!(page.contains("Focus per project (1 set)"), "{page}");
+
+    app.post("/research/focus", "project=nope&focus=x").await;
+    assert!(!app.saved().research.focus.contains_key("nope"));
+    let (_, page) = app.get("/suggestions").await;
+    assert!(page.contains("there is no project named nope"), "{page}");
+
+    app.post("/research/focus", "project=demo&focus=").await;
+    assert!(app.saved().research.focus.is_empty());
+}
+
+#[tokio::test]
+async fn findings_are_shown_apart_from_suggestions_and_become_work_items() {
+    let app = app_with_finding();
+    let (_, page) = app.get("/suggestions").await;
+    assert!(page.contains(r#"<div id="findings" data-live>"#), "{page}");
+    let findings_at = page.find("Save loses the file").unwrap();
+    let suggestions_at = page.find(r#"<div id="suggestions" data-live>"#).unwrap();
+    assert!(findings_at < suggestions_at, "findings come first, apart");
+    assert!(page.contains("clicked save twice"), "{page}");
+    // The most severe first; one saved without a severity is medium.
+    let crash_at = page.find("Crash on start").unwrap();
+    assert!(crash_at < findings_at, "most severe first");
+    assert!(page.contains(r#"class="tag sev-critical""#), "{page}");
+    assert!(page.contains(r#"class="tag sev-medium""#), "{page}");
+
+    assert_eq!(
+        app.post("/research/accept", "project=demo&id=1&comment=Add+a+test.")
+            .await,
+        StatusCode::SEE_OTHER
+    );
+    let item = app
+        .dir
+        .path()
+        .join("work/open/demo/research-1-save-loses-the-file.txt");
+    let body = fs::read_to_string(item).unwrap();
+    assert!(
+        body.contains("Saving twice drops the first edit."),
+        "{body}"
+    );
+    assert!(body.contains("Add a test."), "{body}");
+    assert!(body.contains("(bug, medium severity)"), "{body}");
+    let (_, page) = app.get("/suggestions").await;
+    assert!(page.contains("is now the open work item"), "{page}");
+    assert!(page.contains("1 made into work items"), "{page}");
+}
+
+#[tokio::test]
+async fn rejected_findings_are_listed_and_can_be_restored() {
+    let app = app_with_finding();
+    app.post("/research/reject", "project=demo&id=1").await;
+    let (_, page) = app.get("/suggestions").await;
+    assert!(page.contains("Rejected finding 1."), "{page}");
+    assert!(page.contains(r#"action="/research/restore""#), "{page}");
+
+    app.post("/research/restore", "project=demo&id=1").await;
+    let (_, page) = app.get("/suggestions").await;
+    assert!(page.contains("Restored finding 1."), "{page}");
+    assert!(page.contains(r#"action="/research/reject""#), "{page}");
 }
