@@ -72,7 +72,22 @@ struct Inner {
     settings: Mutex<Settings>,
     pool: Supervisor,
     logins: login::Logins,
-    notice: Mutex<Option<String>>,
+    notice: Mutex<Option<Notice>>,
+}
+
+/// How serious a notice is, which sets how it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Level {
+    Info,
+    Warning,
+    Error,
+}
+
+/// A message for the user about what their last action did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub(crate) level: Level,
+    pub(crate) text: String,
 }
 
 impl AppState {
@@ -129,13 +144,29 @@ impl AppState {
         &self.0.logins
     }
 
-    /// Sets the message shown at the top of the next page.
+    /// Sets the message the next page pops up.
     pub(crate) fn notify(&self, message: impl Into<String>) {
-        *lock(&self.0.notice) = Some(message.into());
+        self.notify_at(Level::Info, message);
+    }
+
+    /// Sets the message the next page pops up, at `level`.
+    pub(crate) fn notify_at(&self, level: Level, message: impl Into<String>) {
+        *lock(&self.0.notice) = Some(Notice {
+            level,
+            text: message.into(),
+        });
+    }
+
+    /// Sets what happened as the next page's message: an `Err` is an error.
+    pub(crate) fn notify_outcome(&self, outcome: Result<String, String>) {
+        match outcome {
+            Ok(message) => self.notify_at(Level::Info, message),
+            Err(message) => self.notify_at(Level::Error, message),
+        }
     }
 
     /// Takes the pending message, if any.
-    pub(crate) fn take_notice(&self) -> Option<String> {
+    pub(crate) fn take_notice(&self) -> Option<Notice> {
         lock(&self.0.notice).take()
     }
 }

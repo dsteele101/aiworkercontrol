@@ -151,6 +151,41 @@ async fn live_refresh_leaves_notices_for_the_next_page() {
 }
 
 #[tokio::test]
+async fn notices_pop_up_marked_by_how_serious_they_are() {
+    let app = app();
+    app.post("/settings/active", "provider=anthropic").await;
+    let (_, page) = app.get("/settings").await;
+    assert!(
+        page.contains(r#"<div class="toast info" role="status">"#),
+        "{page}"
+    );
+
+    // Saving fails with no project to research.
+    app.post("/research", "workers=1&project=nothing-here")
+        .await;
+    let (_, page) = app.get("/").await;
+    assert!(
+        page.contains(r#"<div class="toast error" role="alert">"#),
+        "{page}"
+    );
+    assert!(
+        page.contains("Not saved: there is no project named nothing-here"),
+        "{page}"
+    );
+
+    app.post("/login/input", "provider=anthropic&line=x").await;
+    let (_, page) = app.get("/settings").await;
+    assert!(
+        page.contains(r#"<div class="toast warning" role="status">"#),
+        "{page}"
+    );
+
+    // Taken: the next page has none.
+    let (_, page) = app.get("/settings").await;
+    assert!(!page.contains(r#"class="toast "#), "{page}");
+}
+
+#[tokio::test]
 async fn usage_page_shows_recorded_plan_usage() {
     let app = app();
     let (_, body) = app.get("/usage").await;

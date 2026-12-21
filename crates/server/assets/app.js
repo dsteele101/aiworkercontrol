@@ -1,6 +1,6 @@
-// AI Worker Control: the sidebar, the theme, the live refresh and the
-// dashboard's inspector and filters. Every page works without it; this
-// only makes them nicer to use.
+// AI Worker Control: the sidebar, the theme, the live refresh, forms sent
+// without a reload, notices and the dashboard's inspector and filters.
+// Every page works without it; this only makes them nicer to use.
 (() => {
   const root = document.documentElement;
   const store = {
@@ -39,6 +39,8 @@
         }
       } else if (action === "theme") {
         toggleTheme();
+      } else if (action === "dismiss") {
+        button.closest(".toast")?.remove();
       }
       return;
     }
@@ -72,12 +74,15 @@
     label.textContent = chosen.length === 0 ? "All" : chosen.length === 1 ? chosen[0] : `${chosen.length} projects`;
   }
 
-  // The toggles live outside the refreshed section, but a form post reloads
+  // The toggles live outside the refreshed section, but a form post redraws
   // the page; keep them for the tab's session so they survive it.
-  const saved = session.get("toggles") || {};
-  for (const input of toggles()) {
-    if (input.id in saved) input.checked = saved[input.id];
+  function restoreToggles() {
+    const saved = session.get("toggles") || {};
+    for (const input of toggles()) {
+      if (input.id in saved) input.checked = saved[input.id];
+    }
   }
+  restoreToggles();
   document.addEventListener("change", (e) => {
     if (!e.target.matches(".qwrap input.t")) return;
     const state = {};
@@ -221,11 +226,15 @@
   // swaps in each data-live section whose content changed. A section is left
   // alone while a field in it has focus or a menu in it is open, so nothing
   // is replaced under the user's hands.
+  // Counts pages drawn by a form sent in place, so a refresh that started
+  // before one does not put older content back.
+  let redraws = 0;
   if (document.body.hasAttribute("data-refresh")) {
     async function refresh() {
       if (document.hidden) return;
       const url = new URL(location.href);
       url.searchParams.set("live", "1");
+      const started = redraws;
       let doc;
       try {
         const res = await fetch(url, { cache: "no-store" });
@@ -234,6 +243,7 @@
       } catch (_) {
         return;
       }
+      if (redraws !== started) return;
       for (const section of document.querySelectorAll("[data-live]")) {
         const next = doc.getElementById(section.id);
         const busy = section.querySelector("details[open], [data-animating]") ||
@@ -252,4 +262,113 @@
     setInterval(refresh, 2000);
     document.addEventListener("visibilitychange", refresh);
   }
+
+  // ---------- Notices ----------
+  // Each closes itself when its animation ends (see .toast in app.css).
+  document.addEventListener("animationend", (e) => {
+    if (e.animationName === "toast" && e.target.matches(".toast")) e.target.remove();
+  });
+
+  function showToasts(nodes) {
+    const box = document.getElementById("toasts");
+    if (!box) return;
+    for (const node of nodes) box.append(document.importNode(node, true));
+  }
+
+  function errorToast(text) {
+    const toast = document.createElement("div");
+    toast.className = "toast error";
+    toast.setAttribute("role", "alert");
+    const body = document.createElement("div");
+    body.textContent = text;
+    toast.append(body);
+    showToasts([toast]);
+  }
+
+  // Notices carried over from a form whose answer was another page.
+  const carried = session.get("toasts");
+  if (carried) {
+    session.set("toasts", null);
+    const box = document.createElement("div");
+    box.innerHTML = carried.join("");
+    showToasts(box.children);
+  }
+
+  // ---------- Forms sent in place ----------
+  // A form posts in the background and its page is redrawn where it stands,
+  // keeping the scroll position, the filters and the open item. When the
+  // answer is an error nothing is redrawn, so what was typed stays to be
+  // fixed. Without scripts, forms post and the page reloads as usual.
+  function redraw(doc) {
+    const main = document.querySelector("main.content");
+    const next = doc.querySelector("main.content");
+    if (!main || !next) return;
+    const open = document.querySelector(".inspector.open:not(.closing)");
+    const inspector = next.querySelector(".inspector.open");
+    if (open && inspector) inspector.classList.add("swap");
+    main.replaceChildren(...[...next.childNodes].map((n) => document.importNode(n, true)));
+    redraws++;
+    // Scripts put in by replaceChildren do not run; these must, to wire up
+    // what they drive.
+    for (const old of main.querySelectorAll("script")) {
+      const script = document.createElement("script");
+      for (const { name, value } of old.attributes) script.setAttribute(name, value);
+      script.textContent = old.textContent;
+      old.replaceWith(script);
+    }
+    restoreToggles();
+    projectLabel();
+    applySearch();
+    markSelected();
+  }
+
+  async function page(url) {
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) throw new Error(res.statusText);
+    return new DOMParser().parseFromString(await res.text(), "text/html");
+  }
+
+  async function send(form, submitter) {
+    const action = submitter?.hasAttribute("formaction") ? submitter.formAction : form.action;
+    const res = await fetch(action, {
+      method: "POST",
+      body: new URLSearchParams(new FormData(form, submitter)),
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      errorToast((await res.text()).trim() || `${res.status} ${res.statusText}`);
+      return;
+    }
+    const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+    const toasts = [...(doc.getElementById("toasts")?.children ?? [])];
+    const to = new URL(res.url);
+    if (to.pathname !== location.pathname) {
+      // Another page: go there, taking its notices along.
+      session.set("toasts", toasts.map((t) => t.outerHTML));
+      location.assign(res.url);
+      return;
+    }
+    if (!toasts.some((t) => t.classList.contains("error"))) {
+      // The answer is this page without its query, such as the open item;
+      // fetch it as it is shown.
+      redraw(to.search === location.search ? doc : await page(location.href));
+    }
+    showToasts(toasts);
+  }
+
+  document.addEventListener("submit", async (e) => {
+    const form = e.target;
+    if (e.defaultPrevented || form.method !== "post") return;
+    e.preventDefault();
+    if (form.getAttribute("aria-busy")) return;
+    form.setAttribute("aria-busy", "true");
+    try {
+      await send(form, e.submitter);
+    } catch (err) {
+      // Not posted again: the change may already have been made.
+      errorToast(`Could not reach AI Worker Control: ${err.message}`);
+    } finally {
+      form.removeAttribute("aria-busy");
+    }
+  });
 })();

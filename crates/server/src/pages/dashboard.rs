@@ -20,7 +20,7 @@ use super::{
     unix_now, url_encode,
 };
 use crate::routes::MAX_WORKERS;
-use crate::{AppState, Settings};
+use crate::{AppState, Notice, Settings};
 
 /// Agent events the inspector lists, newest first.
 const FEED_EVENTS: usize = 30;
@@ -227,7 +227,7 @@ fn queue_row<'a>(
 /// request is the page's own refresh, which skips reading the work history.
 pub(crate) fn dashboard(
     app: &AppState,
-    notice: Option<String>,
+    notice: Option<Notice>,
     selected: Option<&str>,
     live: bool,
 ) -> Markup {
