@@ -52,6 +52,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/resume-all", post(resume_all))
         .route("/close-all", post(close_all))
         .route("/work", get(work_page))
+        .route("/work/new", post(create_item))
         .route("/import", post(import_pull_request))
         .route("/import/issue", post(import_issue_link))
         .route("/review/check", post(check_review))
@@ -442,6 +443,40 @@ async fn import_issue_link(
     let outcome = match imported {
         Ok(item) => Ok(format!("Imported the issue as {item}; it is open.")),
         Err(e) => Err(format!("Could not import the issue: {e}")),
+    };
+    app.notify_outcome(outcome);
+    Redirect::to("/work")
+}
+
+#[derive(Deserialize)]
+struct NewItemForm {
+    project: String,
+    name: String,
+    description: String,
+}
+
+async fn create_item(State(app): State<AppState>, Form(f): Form<NewItemForm>) -> Redirect {
+    let name = f.name.trim();
+    let outcome = if !is_plain_name(name) {
+        Err("Task name must be a plain file name: letters, digits, - _ and . only.".to_string())
+    } else if f.description.trim().is_empty() {
+        Err("Describe the task.".to_string())
+    } else if !app
+        .pool()
+        .config()
+        .projects
+        .iter()
+        .any(|p| p.name == f.project)
+    {
+        Err(format!("There is no project named {}.", f.project))
+    } else {
+        let item = WorkItem::new(&f.project, format!("{name}.md"));
+        let body = format!("{}\n", f.description.trim());
+        app.pool()
+            .queue()
+            .create_open(&item, &body)
+            .map(|()| format!("Created {item}; it is open."))
+            .map_err(|e| format!("Could not create the task: {e}"))
     };
     app.notify_outcome(outcome);
     Redirect::to("/work")
@@ -1421,16 +1456,21 @@ struct ProjectForm {
     edit: Option<String>,
 }
 
+/// Whether `name` is a plain file or directory name: letters, digits, `-`,
+/// `_` and `.`, and not hidden.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !name.starts_with('.')
+}
+
 async fn add_project(State(app): State<AppState>, Form(f): Form<ProjectForm>) -> Redirect {
     let root = app.root().to_path_buf();
     let saved = app.update_settings(|s| {
         let name = f.name.trim();
-        let valid_name = !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-            && !name.starts_with('.');
-        if !valid_name {
+        if !is_plain_name(name) {
             return Err("Project name must be a plain directory name.".into());
         }
         let mut project = Project::new(name, f.spec_dir.trim(), f.repo.trim());
