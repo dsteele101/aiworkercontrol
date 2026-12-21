@@ -652,6 +652,57 @@ async fn projects_are_validated() {
 }
 
 #[tokio::test]
+async fn projects_can_be_made_inactive_and_active_again() {
+    let app = app();
+    fs::create_dir_all(app.dir.path().join("spec/demo")).unwrap();
+    fs::create_dir_all(app.dir.path().join("repo/.git")).unwrap();
+    app.post(
+        "/settings/projects",
+        "name=demo&spec_dir=spec/demo&repo=repo",
+    )
+    .await;
+    assert!(app.saved().projects[0].active);
+    let toml = fs::read_to_string(app.dir.path().join(SETTINGS_FILE)).unwrap();
+    assert!(!toml.contains("active = true"), "{toml}");
+    let open = app.dir.path().join("work/open/demo");
+    fs::create_dir_all(&open).unwrap();
+    fs::write(open.join("a.txt"), "item").unwrap();
+
+    let status = app
+        .post("/settings/projects/active", "name=demo&on=false")
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(!app.saved().projects[0].active);
+    assert!(!app.state.pool().config().projects[0].active);
+    let (_, page) = app.get("/").await;
+    assert!(page.contains("demo is inactive"), "{page}");
+    assert!(page.contains(r#"aria-pressed="false""#), "{page}");
+    assert!(page.contains("project “demo” is inactive"), "{page}");
+    let (_, settings) = app.get("/settings").await;
+    assert!(settings.contains("Make active"), "{settings}");
+
+    // Editing the project leaves it inactive.
+    app.post(
+        "/settings/projects",
+        "name=demo&spec_dir=spec/demo&repo=repo&build_jobs=8&edit=1",
+    )
+    .await;
+    assert!(!app.saved().projects[0].active);
+
+    app.post(
+        "/settings/projects/active",
+        "name=demo&on=true&back=projects",
+    )
+    .await;
+    assert!(app.saved().projects[0].active);
+
+    app.post("/settings/projects/active", "name=nope&on=false")
+        .await;
+    let (_, page) = app.get("/").await;
+    assert!(page.contains("No project named nope"), "{page}");
+}
+
+#[tokio::test]
 async fn result_serves_only_closed_items() {
     let app = app();
     let closed = app.dir.path().join("work/closed/demo");

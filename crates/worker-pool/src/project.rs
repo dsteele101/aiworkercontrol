@@ -13,6 +13,11 @@ use crate::IssueSource;
 pub struct Project {
     /// The project's directory name under each work state, e.g. `phase`.
     pub name: String,
+    /// Whether workers work on the project. An inactive project's items stay
+    /// where they are: none is taken from `open` or reworked, no issues are
+    /// imported for it and it is not researched, until it is active again.
+    #[serde(default = "active", skip_serializing_if = "is_active")]
+    pub active: bool,
     /// The directory holding the project's spec files.
     pub spec_dir: PathBuf,
     /// The git repository the work is done in.
@@ -79,6 +84,14 @@ pub struct PullRequests {
     pub draft: bool,
 }
 
+fn active() -> bool {
+    true
+}
+
+fn is_active(active: &bool) -> bool {
+    *active
+}
+
 fn default_base_ref() -> String {
     "main".to_string()
 }
@@ -91,7 +104,7 @@ fn default_build_jobs() -> u32 {
 }
 
 impl Project {
-    /// A project whose branches are cut from `main`.
+    /// An active project whose branches are cut from `main`.
     pub fn new(
         name: impl Into<String>,
         spec_dir: impl Into<PathBuf>,
@@ -99,6 +112,7 @@ impl Project {
     ) -> Self {
         Self {
             name: name.into(),
+            active: true,
             spec_dir: spec_dir.into(),
             repo: repo.into(),
             base_ref: default_base_ref(),

@@ -880,6 +880,26 @@ async fn paused_intake_leaves_open_items_until_resumed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_inactive_projects_open_items_wait_until_it_is_active() {
+    let mut fx = fixture(&[("good.txt", "Fix the thing")], 1);
+    fx.config.projects[0].active = false;
+    let queue = Queue::new(fx.root.join("work"));
+    let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
+    pool.start();
+    wait_for(&pool, |s| s.workers.len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(queue.list(State::Open).unwrap().len(), 1);
+
+    fx.config.projects[0].active = true;
+    pool.set_config(fx.config.clone());
+    wait_for(&pool, |s| {
+        queue.list(State::Closed).unwrap().len() == 1 && idle(s)
+    })
+    .await;
+    pool.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_full_hold_leaves_open_items_until_one_is_cleared() {
     let mut fx = fixture(&[("good.txt", "Fix the thing")], 1);
     fx.config.max_held = 2;
@@ -2102,6 +2122,40 @@ async fn a_rework_kept_to_its_provider_waits_for_it() {
     let reworked = pool.meta(State::InReview, &item).unwrap();
     assert_eq!(reworked.provider, Some(Provider::Anthropic));
     assert_eq!(reworked.turns, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inactive_projects_reworks_wait_until_it_is_active() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    with_pull_requests(&mut fx);
+    fx.config.max_turns = 3;
+    let (pool, item, _) = reviewed_item(&fx).await;
+    let mut meta = pool.meta(State::InReview, &item).unwrap();
+    meta.needs_rework = Some("Please rename it.".into());
+    let meta_path = fx.root.join("work/inreview/demo/good.meta.json");
+    fs::write(&meta_path, serde_json::to_string(&meta).unwrap()).unwrap();
+    drop(pool);
+
+    let mut config = fx.config.clone();
+    config.projects[0].active = false;
+    let pool = Supervisor::new(Queue::new(fx.root.join("work")), config.clone()).unwrap();
+    pool.start();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let waiting = pool.meta(State::InReview, &item).unwrap();
+    assert_eq!(waiting.needs_rework.as_deref(), Some("Please rename it."));
+    assert_eq!(waiting.turns, 1);
+
+    config.projects[0].active = true;
+    pool.set_config(config);
+    wait_for(&pool, |s| {
+        idle(s)
+            && pool
+                .meta(State::InReview, &item)
+                .is_ok_and(|m| m.needs_rework.is_none())
+    })
+    .await;
+    pool.stop();
+    assert_eq!(pool.meta(State::InReview, &item).unwrap().turns, 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

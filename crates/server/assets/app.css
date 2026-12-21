@@ -217,6 +217,11 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   background: var(--panel); color: var(--text); font-size: 12.5px; }
 .wchip .dot { color: var(--ok); } .wchip.idle .dot { color: var(--faint); }
 .wchip a { color: inherit; }
+.projects-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
+.pchip { border-radius: 999px; }
+.pchip i.sw { width: 8px; height: 8px; border-radius: 3px; background: var(--hue); }
+.pchip[aria-pressed="false"] { color: var(--muted); border-style: dashed; box-shadow: none; }
+.pchip[aria-pressed="false"] i.sw { background: var(--faint); }
 
 /* Plan usage strip: a chip per provider; the details are on the Usage page. */
 .ustrip { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 16px 0 18px; }
