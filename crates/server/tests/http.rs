@@ -21,6 +21,36 @@ struct App {
 
 /// An app over an empty work queue. Agent CLIs are looked up in an empty
 /// directory, so login status checks never reach a real CLI.
+/// A real git repository `repo` under `root`, with a commit on `main` and
+/// a branch `develop`.
+fn init_repo(root: &std::path::Path) {
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+        &["branch", "develop"],
+    ] {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+}
+
 fn app() -> App {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("work/open")).unwrap();
@@ -596,7 +626,7 @@ async fn projects_are_validated() {
     let (_, page) = app.get("/settings").await;
     assert!(page.contains("nowhere is not a git repository"), "{page}");
 
-    fs::create_dir_all(app.dir.path().join("repo/.git")).unwrap();
+    init_repo(app.dir.path());
     app.post(
         "/settings/projects",
         "name=demo&spec_dir=spec/demo&repo=repo&base_ref=develop&setup=make+data",
@@ -608,6 +638,16 @@ async fn projects_are_validated() {
     assert_eq!(projects[0].setup.as_deref(), Some("make data"));
     assert_eq!(projects[0].pr, None);
     assert_eq!(projects[0].build_jobs, 4);
+
+    // A base ref the repository does not have is rejected.
+    app.post(
+        "/settings/projects",
+        "name=demo&spec_dir=spec/demo&repo=repo&base_ref=nope",
+    )
+    .await;
+    assert_eq!(app.saved().projects[0].base_ref, "develop");
+    let (_, page) = app.get("/settings").await;
+    assert!(page.contains("Base ref nope not found in repo"), "{page}");
 
     app.post(
         "/settings/projects",
@@ -690,7 +730,7 @@ async fn projects_are_validated() {
 async fn projects_can_be_made_inactive_and_active_again() {
     let app = app();
     fs::create_dir_all(app.dir.path().join("spec/demo")).unwrap();
-    fs::create_dir_all(app.dir.path().join("repo/.git")).unwrap();
+    init_repo(app.dir.path());
     app.post(
         "/settings/projects",
         "name=demo&spec_dir=spec/demo&repo=repo",
@@ -1329,7 +1369,7 @@ async fn following_ci_logs_is_saved() {
 async fn project_issue_source_is_saved_and_validated() {
     let app = app();
     fs::create_dir_all(app.dir.path().join("spec/demo")).unwrap();
-    fs::create_dir_all(app.dir.path().join("repo/.git")).unwrap();
+    init_repo(app.dir.path());
     let base = "name=demo&spec_dir=spec/demo&repo=repo&issues_url=https%3A%2F%2Fgitlab.com%2Fg%2Fp%2Fissues";
     app.post(
         "/settings/projects",
@@ -1395,7 +1435,7 @@ async fn a_long_group_keeps_its_overflow_behind_a_more_row() {
     let app = app();
     // Items of a project that is set up are on track, not in need of attention.
     fs::create_dir_all(app.dir.path().join("spec/demo")).unwrap();
-    fs::create_dir_all(app.dir.path().join("repo/.git")).unwrap();
+    init_repo(app.dir.path());
     app.post(
         "/settings/projects",
         "name=demo&spec_dir=spec/demo&repo=repo",
@@ -1471,7 +1511,7 @@ async fn settings_are_grouped_into_sections_with_limit_bars() {
 async fn a_saved_project_can_be_edited_keeping_its_token() {
     let app = app();
     fs::create_dir_all(app.dir.path().join("spec/demo")).unwrap();
-    fs::create_dir_all(app.dir.path().join("repo/.git")).unwrap();
+    init_repo(app.dir.path());
     app.post(
         "/settings/projects",
         "name=demo&spec_dir=spec/demo&repo=repo&setup=make&issues_url=https%3A%2F%2Fgitlab.com%2Fg%2Fp%2Fissues&issues_limit=3&issues_token=tok",

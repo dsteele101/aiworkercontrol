@@ -19,6 +19,10 @@ pub enum PoolError {
         /// What git printed on stderr.
         stderr: String,
     },
+    /// The project's repository could not be prepared for the item, before
+    /// any agent ran: a fault of the project's settings, not of the item.
+    #[error("project setup failed: {0}")]
+    ProjectSetup(String),
     /// A `gh` (GitHub CLI) command failed.
     #[error("gh {args} failed: {stderr}")]
     GitHub {

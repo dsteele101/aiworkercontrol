@@ -789,6 +789,25 @@ async fn failures_are_retried_until_the_turns_run_out() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_base_ref_that_does_not_exist_holds_the_item_without_using_a_turn() {
+    let mut fx = fixture(&[("ok.txt", "Do it.")], 1);
+    fx.config.max_turns = 3;
+    fx.config.projects[0].base_ref = "no-such-branch".into();
+    let queue = Queue::new(fx.root.join("work"));
+    let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
+    pool.start();
+    wait_for(&pool, |_| queue.list(State::Hold).unwrap().len() == 1).await;
+    pool.stop();
+
+    let meta = pool
+        .meta(State::Hold, &WorkItem::new("demo", "ok.txt"))
+        .unwrap();
+    assert_eq!(meta.turns, 0);
+    let reason = meta.hold_reason.unwrap();
+    assert!(reason.starts_with("project setup failed"), "{reason}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn resuming_a_held_item_resets_its_turns() {
     let fx = fixture(&[("bad.txt", "PLEASE-FAIL")], 1);
     let queue = Queue::new(fx.root.join("work"));

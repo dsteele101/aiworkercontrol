@@ -146,7 +146,12 @@ impl Shared {
         let mut base_note = None;
         let (prompt, fresh, since) = match kind {
             Kind::New => {
-                git::prepare_worktree(&project.repo, &project.base_ref, &worktree, &branch).await?;
+                git::prepare_worktree(&project.repo, &project.base_ref, &worktree, &branch)
+                    .await
+                    .map_err(|e| match e {
+                        PoolError::Git { .. } => PoolError::ProjectSetup(e.to_string()),
+                        other => other,
+                    })?;
                 let prompt = prompt::build(project, item, &body)?;
                 (prompt, true, project.base_ref.clone())
             }
