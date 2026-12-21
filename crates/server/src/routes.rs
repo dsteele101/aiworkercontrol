@@ -16,7 +16,7 @@ use worker_pool::{
     ProviderLimits, PullRequests, ReviewChange, Scheme,
 };
 
-use crate::{AppState, login, pages};
+use crate::{AppState, Level, login, pages};
 
 /// The most workers the UI allows.
 pub(crate) const MAX_WORKERS: usize = 32;
@@ -281,9 +281,12 @@ async fn result(State(app): State<AppState>, Query(q): Query<ItemQuery>) -> Resp
 async fn start(State(app): State<AppState>) -> Redirect {
     let settings = app.settings();
     if let Err(e) = settings.active_config() {
-        app.notify(format!("Not started: {e}."));
+        app.notify_at(Level::Error, format!("Not started: {e}."));
     } else if settings.projects.is_empty() {
-        app.notify("Not started: add a project in Settings first.");
+        app.notify_at(
+            Level::Error,
+            "Not started: add a project in Settings first.",
+        );
     } else {
         app.pool().start();
     }
@@ -336,11 +339,13 @@ struct ItemForm {
 async fn resume(State(app): State<AppState>, Form(f): Form<ItemForm>) -> Redirect {
     if let Some((project, file)) = f.item.split_once('/') {
         let item = WorkItem::new(project, file);
-        let message = match app.pool().resume(&item).await {
-            Ok(()) => format!("Returned {item} to the agents with a fresh turn count."),
-            Err(e) => format!("Could not return {item}: {e}"),
+        let outcome = match app.pool().resume(&item).await {
+            Ok(()) => Ok(format!(
+                "Returned {item} to the agents with a fresh turn count."
+            )),
+            Err(e) => Err(format!("Could not return {item}: {e}")),
         };
-        app.notify(message);
+        app.notify_outcome(outcome);
     }
     Redirect::to("/")
 }
@@ -348,11 +353,11 @@ async fn resume(State(app): State<AppState>, Form(f): Form<ItemForm>) -> Redirec
 async fn close(State(app): State<AppState>, Form(f): Form<ItemForm>) -> Redirect {
     if let Some((project, file)) = f.item.split_once('/') {
         let item = WorkItem::new(project, file);
-        let message = match app.pool().close(&item) {
-            Ok(()) => format!("Closed {item}."),
-            Err(e) => format!("Could not close {item}: {e}"),
+        let outcome = match app.pool().close(&item) {
+            Ok(()) => Ok(format!("Closed {item}.")),
+            Err(e) => Err(format!("Could not close {item}: {e}")),
         };
-        app.notify(message);
+        app.notify_outcome(outcome);
     }
     Redirect::to("/")
 }
@@ -366,7 +371,7 @@ async fn resume_all(State(app): State<AppState>) -> Redirect {
             Err(_) => failed += 1,
         }
     }
-    app.notify(bulk_message("Returned", "to the agents", done, failed));
+    notify_bulk(&app, "Returned", "to the agents", done, failed);
     Redirect::to("/")
 }
 
@@ -379,11 +384,13 @@ async fn close_all(State(app): State<AppState>) -> Redirect {
             Err(_) => failed += 1,
         }
     }
-    app.notify(bulk_message("Closed", "", done, failed));
+    notify_bulk(&app, "Closed", "", done, failed);
     Redirect::to("/")
 }
 
-fn bulk_message(verb: &str, suffix: &str, done: usize, failed: usize) -> String {
+/// Says how many held items a bulk action changed; a warning when some
+/// could not be.
+fn notify_bulk(app: &AppState, verb: &str, suffix: &str, done: usize, failed: usize) {
     let mut message = format!("{verb} {done} held item(s) {suffix}")
         .trim_end()
         .to_string();
@@ -391,7 +398,12 @@ fn bulk_message(verb: &str, suffix: &str, done: usize, failed: usize) -> String 
     if failed > 0 {
         message.push_str(&format!(" {failed} could not be changed."));
     }
-    message
+    let level = if failed > 0 {
+        Level::Warning
+    } else {
+        Level::Info
+    };
+    app.notify_at(level, message);
 }
 
 #[derive(Deserialize)]
@@ -400,11 +412,13 @@ struct ImportForm {
 }
 
 async fn import_pull_request(State(app): State<AppState>, Form(f): Form<ImportForm>) -> Redirect {
-    let message = match app.pool().import_pull_request(&f.url).await {
-        Ok(item) => format!("Imported the pull request as {item}; it is in review."),
-        Err(e) => format!("Could not import the pull request: {e}"),
+    let outcome = match app.pool().import_pull_request(&f.url).await {
+        Ok(item) => Ok(format!(
+            "Imported the pull request as {item}; it is in review."
+        )),
+        Err(e) => Err(format!("Could not import the pull request: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/work")
 }
 
@@ -425,11 +439,11 @@ async fn import_issue_link(
         .pool()
         .import_issue_link(&f.url, Some(&f.project), f.pickup_note.is_some())
         .await;
-    let message = match imported {
-        Ok(item) => format!("Imported the issue as {item}; it is open."),
-        Err(e) => format!("Could not import the issue: {e}"),
+    let outcome = match imported {
+        Ok(item) => Ok(format!("Imported the issue as {item}; it is open.")),
+        Err(e) => Err(format!("Could not import the issue: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/work")
 }
 
@@ -437,7 +451,7 @@ async fn check_review(State(app): State<AppState>, Form(f): Form<ItemForm>) -> R
     if let Some((project, file)) = f.item.split_once('/') {
         let item = WorkItem::new(project, file);
         let result = app.pool().check_review(&item).await;
-        app.notify(review_message(&item, result));
+        app.notify_outcome(review_message(&item, result));
     }
     Redirect::to("/")
 }
@@ -446,36 +460,41 @@ async fn rework_review(State(app): State<AppState>, Form(f): Form<ItemForm>) -> 
     if let Some((project, file)) = f.item.split_once('/') {
         let item = WorkItem::new(project, file);
         let result = app.pool().rework_again(&item).await;
-        app.notify(review_message(&item, result));
+        app.notify_outcome(review_message(&item, result));
     }
     Redirect::to("/")
 }
 
-fn review_message(item: &WorkItem, result: Result<Option<ReviewChange>, PoolError>) -> String {
-    match result {
-        Ok(Some(ReviewChange::Merged)) => format!("The pull request of {item} was merged."),
-        Ok(Some(ReviewChange::ClosedUnmerged)) => {
+fn review_message(
+    item: &WorkItem,
+    result: Result<Option<ReviewChange>, PoolError>,
+) -> Result<String, String> {
+    let change = result.map_err(|e| format!("Could not check {item}: {e}"))?;
+    Ok(match change {
+        Some(ReviewChange::Merged) => format!("The pull request of {item} was merged."),
+        Some(ReviewChange::ClosedUnmerged) => {
             format!("The pull request of {item} was closed without merging; it is on hold.")
         }
-        Ok(Some(ReviewChange::ChangesRequested)) => {
+        Some(ReviewChange::ChangesRequested) => {
             format!("Feedback found on {item}; it waits for a worker to rework it.")
         }
-        Ok(None) => format!(
+        None => format!(
             "Nothing new to act on for {item}: no changes requested, failing checks or \
              inline comments on the latest commit."
         ),
-        Err(e) => format!("Could not check {item}: {e}"),
-    }
+    })
 }
 
 async fn bump_review(State(app): State<AppState>, Form(f): Form<ItemForm>) -> Redirect {
     if let Some((project, file)) = f.item.split_once('/') {
         let item = WorkItem::new(project, file);
-        let message = match app.pool().bump(&item).await {
-            Ok(()) => format!("Pushed an empty commit to the pull request of {item}."),
-            Err(e) => format!("Could not bump {item}: {e}"),
+        let outcome = match app.pool().bump(&item).await {
+            Ok(()) => Ok(format!(
+                "Pushed an empty commit to the pull request of {item}."
+            )),
+            Err(e) => Err(format!("Could not bump {item}: {e}")),
         };
-        app.notify(message);
+        app.notify_outcome(outcome);
     }
     Redirect::to("/")
 }
@@ -510,27 +529,27 @@ async fn suggestions_page(
 }
 
 async fn accept_suggestion(State(app): State<AppState>, Form(f): Form<SuggestionForm>) -> Redirect {
-    let message = match app.pool().accept_suggestion(&f.project, f.id) {
-        Ok(()) => format!(
+    let outcome = match app.pool().accept_suggestion(&f.project, f.id) {
+        Ok(()) => Ok(format!(
             "Added suggestion {} to the {} notes, where the next runs will read it.",
             f.id, f.project
-        ),
-        Err(e) => format!("Could not accept the suggestion: {e}"),
+        )),
+        Err(e) => Err(format!("Could not accept the suggestion: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/suggestions")
 }
 
 async fn reject_suggestion(State(app): State<AppState>, Form(f): Form<SuggestionForm>) -> Redirect {
-    let message = match app.pool().reject_suggestion(&f.project, f.id) {
-        Ok(()) => format!(
+    let outcome = match app.pool().reject_suggestion(&f.project, f.id) {
+        Ok(()) => Ok(format!(
             "Rejected suggestion {}. It is kept for {} days in case you change your mind.",
             f.id,
             app.settings().suggestion_retention_days
-        ),
-        Err(e) => format!("Could not reject the suggestion: {e}"),
+        )),
+        Err(e) => Err(format!("Could not reject the suggestion: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/suggestions")
 }
 
@@ -538,11 +557,14 @@ async fn restore_suggestion(
     State(app): State<AppState>,
     Form(f): Form<SuggestionForm>,
 ) -> Redirect {
-    let message = match app.pool().restore_suggestion(&f.project, f.id) {
-        Ok(()) => format!("Suggestion {} is waiting for a decision again.", f.id),
-        Err(e) => format!("Could not restore the suggestion: {e}"),
+    let outcome = match app.pool().restore_suggestion(&f.project, f.id) {
+        Ok(()) => Ok(format!(
+            "Suggestion {} is waiting for a decision again.",
+            f.id
+        )),
+        Err(e) => Err(format!("Could not restore the suggestion: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/suggestions")
 }
 
@@ -690,68 +712,74 @@ struct FindingForm {
 }
 
 async fn accept_finding(State(app): State<AppState>, Form(f): Form<FindingForm>) -> Redirect {
-    let message = match app.pool().accept_finding(&f.project, f.id, &f.comment) {
-        Ok(item) => format!("Finding {} is now the open work item {item}.", f.id),
-        Err(e) => format!("Could not make a work item of the finding: {e}"),
+    let outcome = match app.pool().accept_finding(&f.project, f.id, &f.comment) {
+        Ok(item) => Ok(format!(
+            "Finding {} is now the open work item {item}.",
+            f.id
+        )),
+        Err(e) => Err(format!("Could not make a work item of the finding: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/suggestions")
 }
 
 async fn reject_finding(State(app): State<AppState>, Form(f): Form<FindingForm>) -> Redirect {
-    let message = match app.pool().reject_finding(&f.project, f.id) {
-        Ok(()) => format!(
+    let outcome = match app.pool().reject_finding(&f.project, f.id) {
+        Ok(()) => Ok(format!(
             "Rejected finding {}. It is kept for {} days in case you change your mind, \
              and later research will not report it again meanwhile.",
             f.id,
             app.settings().suggestion_retention_days
-        ),
-        Err(e) => format!("Could not reject the finding: {e}"),
+        )),
+        Err(e) => Err(format!("Could not reject the finding: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/suggestions")
 }
 
 async fn restore_finding(State(app): State<AppState>, Form(f): Form<FindingForm>) -> Redirect {
-    let message = match app.pool().restore_finding(&f.project, f.id) {
-        Ok(()) => format!("Restored finding {}.", f.id),
-        Err(e) => format!("Could not restore the finding: {e}"),
+    let outcome = match app.pool().restore_finding(&f.project, f.id) {
+        Ok(()) => Ok(format!("Restored finding {}.", f.id)),
+        Err(e) => Err(format!("Could not restore the finding: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/suggestions")
 }
 
 async fn file_finding(State(app): State<AppState>, Form(f): Form<FindingForm>) -> Redirect {
-    let message = match app.pool().file_finding(&f.project, f.id, &f.comment).await {
-        Ok(issue) => format!(
+    let outcome = match app.pool().file_finding(&f.project, f.id, &f.comment).await {
+        Ok(issue) => Ok(format!(
             "Opened finding {} as issue #{} ({}). Add it to the work queue below, or leave it as an issue.",
             f.id, issue.number, issue.url
-        ),
-        Err(e) => format!("Could not open the finding as an issue: {e}"),
+        )),
+        Err(e) => Err(format!("Could not open the finding as an issue: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/suggestions#research")
 }
 
 async fn queue_filed_finding(State(app): State<AppState>, Form(f): Form<FindingForm>) -> Redirect {
-    let message = match app.pool().queue_filed_finding(&f.project, f.id) {
-        Ok(item) => format!("The issue of finding {} is now the work item {item}.", f.id),
-        Err(e) => format!("Could not add the issue to the work queue: {e}"),
+    let outcome = match app.pool().queue_filed_finding(&f.project, f.id) {
+        Ok(item) => Ok(format!(
+            "The issue of finding {} is now the work item {item}.",
+            f.id
+        )),
+        Err(e) => Err(format!("Could not add the issue to the work queue: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/suggestions#research")
 }
 
 async fn leave_filed_finding(State(app): State<AppState>, Form(f): Form<FindingForm>) -> Redirect {
-    let message = match app.pool().leave_filed_finding(&f.project, f.id) {
-        Ok(()) => format!(
+    let outcome = match app.pool().leave_filed_finding(&f.project, f.id) {
+        Ok(()) => Ok(format!(
             "Left the issue of finding {} for others. The workers will not take it, \
              and the issue source will not bring it in.",
             f.id
-        ),
-        Err(e) => format!("Could not leave the issue: {e}"),
+        )),
+        Err(e) => Err(format!("Could not leave the issue: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/suggestions#research")
 }
 
@@ -766,23 +794,29 @@ struct CommentForm {
 }
 
 async fn comment_suggestion(State(app): State<AppState>, Form(f): Form<CommentForm>) -> Redirect {
-    let message = if f.comment.trim().is_empty() {
-        "Write a comment first.".to_string()
+    if f.comment.trim().is_empty() {
+        app.notify_at(Level::Warning, "Write a comment first.");
     } else if f.mode == "evaluate" {
-        match app.pool().evaluate_suggestion(&f.project, f.id, &f.comment) {
-            Ok(()) => format!("Sent suggestion {} and your comment to the agent.", f.id),
-            Err(e) => format!("Could not send the suggestion: {e}"),
-        }
+        app.notify_outcome(
+            match app.pool().evaluate_suggestion(&f.project, f.id, &f.comment) {
+                Ok(()) => Ok(format!(
+                    "Sent suggestion {} and your comment to the agent.",
+                    f.id
+                )),
+                Err(e) => Err(format!("Could not send the suggestion: {e}")),
+            },
+        );
     } else {
-        match app.pool().amend_suggestion(&f.project, f.id, &f.comment) {
-            Ok(()) => format!(
-                "Added suggestion {} with your comment to the {} notes.",
-                f.id, f.project
-            ),
-            Err(e) => format!("Could not add the suggestion: {e}"),
-        }
-    };
-    app.notify(message);
+        app.notify_outcome(
+            match app.pool().amend_suggestion(&f.project, f.id, &f.comment) {
+                Ok(()) => Ok(format!(
+                    "Added suggestion {} with your comment to the {} notes.",
+                    f.id, f.project
+                )),
+                Err(e) => Err(format!("Could not add the suggestion: {e}")),
+            },
+        );
+    }
     Redirect::to("/suggestions")
 }
 
@@ -807,14 +841,14 @@ struct RevertForm {
 }
 
 async fn revert_notes(State(app): State<AppState>, Form(f): Form<RevertForm>) -> Redirect {
-    let message = match app.pool().revert_notes(&f.project, f.version) {
-        Ok(()) => format!(
+    let outcome = match app.pool().revert_notes(&f.project, f.version) {
+        Ok(()) => Ok(format!(
             "The {} notes are back as version {} had them.",
             f.project, f.version
-        ),
-        Err(e) => format!("Could not revert the notes: {e}"),
+        )),
+        Err(e) => Err(format!("Could not revert the notes: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to(&format!("/notes?project={}", pages::url_encode(&f.project)))
 }
 
@@ -824,14 +858,14 @@ struct CompactForm {
 }
 
 async fn compact_notes(State(app): State<AppState>, Form(f): Form<CompactForm>) -> Redirect {
-    let message = match app.pool().compact_notes(&f.project) {
-        Ok(()) => format!(
+    let outcome = match app.pool().compact_notes(&f.project) {
+        Ok(()) => Ok(format!(
             "An agent is compacting the {} notes. The version before stays in the notes history.",
             f.project
-        ),
-        Err(e) => format!("Could not compact the notes: {e}"),
+        )),
+        Err(e) => Err(format!("Could not compact the notes: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/suggestions")
 }
 
@@ -1232,8 +1266,8 @@ async fn clean_up(State(app): State<AppState>, Form(f): Form<ItemForm>) -> Redir
     };
     let item = WorkItem::new(project, file);
     let branch = Project::branch(&item);
-    let message = match app.pool().clean_up(&item).await {
-        Ok(done) => {
+    let outcome = match app.pool().clean_up(&item).await {
+        Ok(done) => Ok({
             let worktree = if done.worktree_removed {
                 "Removed the worktree"
             } else {
@@ -1248,10 +1282,10 @@ async fn clean_up(State(app): State<AppState>, Form(f): Form<ItemForm>) -> Redir
                 BranchOutcome::Missing => format!("{branch} was already deleted"),
             };
             format!("{worktree} of {item}; {branch}.")
-        }
-        Err(e) => format!("Could not clean up {item}: {e}"),
+        }),
+        Err(e) => Err(format!("Could not clean up {item}: {e}")),
     };
-    app.notify(message);
+    app.notify_outcome(outcome);
     Redirect::to("/")
 }
 
@@ -1575,11 +1609,14 @@ async fn start_login(State(app): State<AppState>, Form(f): Form<LoginForm>) -> R
     let cli = f.provider.cli();
     let settings = app.settings();
     if !app.logins().start(cli, settings.cli_dir.as_deref()) {
-        app.notify(format!(
-            "{} has no login command; run `{}` in a terminal to sign in.",
-            cli.program(),
-            cli.program()
-        ));
+        app.notify_at(
+            Level::Warning,
+            format!(
+                "{} has no login command; run `{}` in a terminal to sign in.",
+                cli.program(),
+                cli.program()
+            ),
+        );
     }
     Redirect::to("/settings")
 }
@@ -1592,14 +1629,14 @@ struct LoginInputForm {
 
 async fn login_input(State(app): State<AppState>, Form(f): Form<LoginInputForm>) -> Redirect {
     if !app.logins().send(f.provider.cli(), &f.line).await {
-        app.notify("That login is no longer running.");
+        app.notify_at(Level::Warning, "That login is no longer running.");
     }
     Redirect::to("/settings")
 }
 
 fn report(app: &AppState, result: Result<(), String>) {
     if let Err(e) = result {
-        app.notify(format!("Not saved: {e}"));
+        app.notify_at(Level::Error, format!("Not saved: {e}"));
     }
 }
 

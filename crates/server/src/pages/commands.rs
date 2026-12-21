@@ -5,9 +5,10 @@
 use maud::{Markup, html};
 
 use super::layout;
+use crate::Notice;
 
 /// The commands page.
-pub(crate) fn commands(notice: Option<String>) -> Markup {
+pub(crate) fn commands(notice: Option<Notice>) -> Markup {
     let field = |id: &str, label: &str| {
         html! { div { label for=(id) { (label) } select #(id) {} } }
     };

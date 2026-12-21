@@ -4,9 +4,10 @@
 use maud::{Markup, html};
 
 use super::{icon, layout};
+use crate::Notice;
 
 /// The work page: where work comes into the queue from outside.
-pub(crate) fn work(notice: Option<String>, projects: &[String]) -> Markup {
+pub(crate) fn work(notice: Option<Notice>, projects: &[String]) -> Markup {
     let body = html! {
         div.pagehead {
             div { h1 { "Work" } div.sub { "Bring issues and pull requests into the queue" } }
@@ -55,7 +56,7 @@ pub(crate) fn work(notice: Option<String>, projects: &[String]) -> Markup {
 
 /// The history dashboard's page. Its filters, figures and charts are drawn
 /// in the browser from `/history.json`.
-pub(crate) fn history(notice: Option<String>) -> Markup {
+pub(crate) fn history(notice: Option<Notice>) -> Markup {
     let chart = |id: &str, title: &str| {
         html! { div.panel.chart { h3 { (title) } div { canvas #(id) {} } } }
     };

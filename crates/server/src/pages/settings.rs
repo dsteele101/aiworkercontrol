@@ -10,7 +10,7 @@ use crate::routes::{
     MAX_BUILD_JOBS, MAX_HELD, MAX_ISSUE_BATCH, MAX_RETENTION_DAYS, MAX_TURNS, MAX_WEIGHT,
     MAX_WORKERS,
 };
-use crate::{AppState, Settings};
+use crate::{AppState, Notice, Settings};
 
 /// One draggable row of the fallback list; a blank one is the template that
 /// "Add provider" clones.
@@ -128,7 +128,7 @@ pub(crate) fn settings(
     app: &AppState,
     settings: &Settings,
     status: impl Fn(Cli) -> AuthStatus,
-    notice: Option<String>,
+    notice: Option<Notice>,
 ) -> Markup {
     let body = html! {
         div.pagehead {

@@ -10,12 +10,12 @@ use worker_pool::{
 };
 
 use super::{icon, layout, url_encode, utc};
-use crate::AppState;
 use crate::routes::MAX_WORKERS;
+use crate::{AppState, Notice};
 
 /// The suggestions page: research findings and instruction suggestions
 /// awaiting a decision, and the rejected ones still kept.
-pub(crate) fn suggestions(app: &AppState, notice: Option<String>) -> Markup {
+pub(crate) fn suggestions(app: &AppState, notice: Option<Notice>) -> Markup {
     let settings = app.settings();
     let days = settings.suggestion_retention_days;
     let projects = app.pool().suggestions().unwrap_or_default();
@@ -483,7 +483,7 @@ fn suggestion_card(project: &str, s: &Suggestion, rejected: bool) -> Markup {
 
 /// A project's notes file over time: each version, newest first, with a
 /// button to put the file back as it was then.
-pub(crate) fn notes(project: &str, versions: &[NotesVersion], notice: Option<String>) -> Markup {
+pub(crate) fn notes(project: &str, versions: &[NotesVersion], notice: Option<Notice>) -> Markup {
     let body = html! {
         div.pagehead {
             div { h1 { (project) " notes history" } div.sub { "Every version of the notes file the agents read" } }

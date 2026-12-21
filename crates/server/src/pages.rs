@@ -7,6 +7,8 @@ use agent_backend::Provider;
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 use work_queue::WorkItem;
 
+use crate::{Level, Notice};
+
 mod commands;
 mod dashboard;
 mod settings;
@@ -44,7 +46,7 @@ const NAV: [(&str, &str, &str, &str); 7] = [
 /// The page shell: a sidebar that collapses to an icon rail, a top bar with
 /// where the user is, and the page's content. With `refresh`, the page's
 /// `data-live` sections keep themselves current.
-fn layout(title: &str, here: &str, refresh: bool, notice: Option<String>, body: Markup) -> Markup {
+fn layout(title: &str, here: &str, refresh: bool, notice: Option<Notice>, body: Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -95,14 +97,32 @@ fn layout(title: &str, here: &str, refresh: bool, notice: Option<String>, body: 
                                 }
                             }
                         }
-                        main.content {
-                            @if let Some(notice) = notice { div.notice role="status" { (icon("info")) div { (notice) } } }
-                            (body)
-                        }
+                        main.content { (body) }
                     }
+                }
+                // Pops up at the bottom right and closes itself; the script
+                // adds to it the notices of forms it sends in place.
+                div #toasts.toasts aria-live="polite" {
+                    @if let Some(notice) = notice { (toast(&notice)) }
                 }
                 script src="/static/app.js" {}
             }
+        }
+    }
+}
+
+/// A notice as a pop-up, colored by how serious it is.
+fn toast(notice: &Notice) -> Markup {
+    let (class, ico) = match notice.level {
+        Level::Info => ("info", "info"),
+        Level::Warning => ("warning", "alert"),
+        Level::Error => ("error", "alert"),
+    };
+    html! {
+        div class={ "toast " (class) } role=(if notice.level == Level::Error { "alert" } else { "status" }) {
+            (icon(ico))
+            div { (notice.text) }
+            button.ghost.js-only type="button" data-action="dismiss" title="Dismiss" aria-label="Dismiss" { (icon("x")) }
         }
     }
 }

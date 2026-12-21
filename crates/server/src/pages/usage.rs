@@ -6,7 +6,7 @@ use maud::{Markup, html};
 use worker_pool::{PoolSnapshot, ResearchSpend, Span, StopHit, UsageLimits};
 
 use super::{clip, duration, icon, layout, provider_mark, provider_value, unix_now};
-use crate::{AppState, Settings};
+use crate::{AppState, Notice, Settings};
 
 /// How far back the usage page sums up research runs.
 const RESEARCH_SPEND_DAYS: u64 = 7;
@@ -14,7 +14,7 @@ const RESEARCH_SPEND_DAYS: u64 = 7;
 /// The usage page: each enabled provider's windows against its limits, and
 /// what research runs took of them. A `live` request is the page's own
 /// refresh, which skips reading the work history.
-pub(crate) fn usage(app: &AppState, notice: Option<String>, live: bool) -> Markup {
+pub(crate) fn usage(app: &AppState, notice: Option<Notice>, live: bool) -> Markup {
     let snapshot = app.pool().snapshot();
     let settings = app.settings();
     let since = unix_now().saturating_sub(RESEARCH_SPEND_DAYS * 86_400);

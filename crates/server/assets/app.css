@@ -159,9 +159,31 @@ details.menu.left[open] > div { left: 0; right: auto; }
 .pagehead { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-bottom: 18px; }
 .pagehead .sub { color: var(--muted); font-size: 13.5px; margin-top: 2px; }
 .pagehead .acts { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.notice { display: flex; gap: 10px; align-items: flex-start; background: var(--panel); border: 1px solid var(--border);
-  border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: var(--radius); margin-bottom: 16px; box-shadow: var(--shadow); }
-.notice svg.ico { color: var(--accent); margin-top: 2px; }
+/* Notices pop up at the bottom right and close themselves: errors stay
+   longer, and pointing at one holds it open. The script removes each one
+   when its animation ends. */
+/* A form sent in place, waiting for its answer. */
+form[aria-busy=true] { cursor: progress; }
+form[aria-busy=true] button { opacity: .6; pointer-events: none; }
+.toasts { position: fixed; right: 20px; bottom: 20px; z-index: 50; display: flex; flex-direction: column; align-items: flex-end;
+  gap: 10px; width: min(420px, calc(100vw - 40px)); pointer-events: none; }
+.toast { --tone: var(--info); --life: 6s; display: flex; gap: 10px; align-items: flex-start; width: 100%; pointer-events: auto;
+  background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--tone); padding: 10px 8px 10px 14px;
+  border-radius: var(--radius); box-shadow: var(--pop); animation: toast var(--life) linear forwards; }
+.toast.warning { --tone: var(--warn); --life: 9s; }
+.toast.error { --tone: var(--bad); --life: 12s; }
+.toast:hover, .toast:focus-within { animation-play-state: paused; }
+.toast > div { flex: 1; min-width: 0; padding-top: 1px; overflow-wrap: anywhere; }
+.toast > svg.ico { color: var(--tone); margin-top: 2px; flex: none; }
+.toast > button { padding: 2px; height: auto; margin-top: -1px; flex: none; }
+@keyframes toast {
+  0% { opacity: 0; transform: translateY(12px); }
+  3%, 95% { opacity: 1; transform: none; }
+  100% { opacity: 0; transform: translateX(24px); visibility: hidden; }
+}
+@media (prefers-reduced-motion: reduce) {
+  @keyframes toast { 0%, 100% { opacity: 0; } 2%, 97% { opacity: 1; } 100% { visibility: hidden; } }
+}
 .banner { display: flex; gap: 10px; align-items: center; padding: 9px 14px; border-radius: var(--radius); margin-bottom: 14px;
   background: var(--bad-soft); color: var(--bad); font-weight: 500; }
 .banner.warn { background: var(--warn-soft); color: var(--warn); }
