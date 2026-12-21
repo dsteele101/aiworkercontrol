@@ -1533,6 +1533,20 @@ async fn add_project(State(app): State<AppState>, Form(f): Form<ProjectForm>) ->
                 project.repo.display()
             ));
         }
+        let found = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root.join(&project.repo))
+            .args(["rev-parse", "--verify", "--quiet"])
+            .arg(format!("{}^{{commit}}", project.base_ref))
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !found {
+            return Err(format!(
+                "Base ref {} not found in {}.",
+                project.base_ref,
+                project.repo.display()
+            ));
+        }
         // Editing a project leaves it as active or inactive as it was.
         project.active = s
             .projects

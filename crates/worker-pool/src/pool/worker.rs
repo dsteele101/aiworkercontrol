@@ -282,7 +282,10 @@ impl Shared {
             // repository or of the pool says nothing about the provider; it
             // counts against the item, as it would on the active provider.
             let halted = matches!(e, PoolError::ProviderLimit(_));
-            let refund = (halted || (fallback && provider_at_fault(e))) && turn.is_some();
+            // Nor is a project whose repository could not be prepared before
+            // any agent started.
+            let setup = matches!(e, PoolError::ProjectSetup(_));
+            let refund = (halted || setup || (fallback && provider_at_fault(e))) && turn.is_some();
             refunded = refund;
             if refund && !halted {
                 self.suspend(provider, &reason);
@@ -297,7 +300,7 @@ impl Shared {
             // Without a turn count the item cannot be tracked; hold it.
             let turn = turn.unwrap_or(config.max_turns);
             if let Err(bookkeeping) =
-                self.after_failure(&item, &reason, turn, config.max_turns, refund)
+                self.after_failure(&item, &reason, turn, config.max_turns, refund, setup)
             {
                 self.lock().last_error = Some(format!("{item}: {e}; then {bookkeeping}"));
             }
@@ -431,13 +434,20 @@ impl Shared {
         turn: u32,
         max_turns: u32,
         refund: bool,
+        setup: bool,
     ) -> Result<(), PoolError> {
         let mut meta = ItemMeta::load(&self.queue, ItemState::InProgress, item).unwrap_or_default();
         meta.last_error = Some(reason.to_string());
         if refund {
             meta.turns = meta.turns.saturating_sub(1);
         }
-        if !refund && turn >= max_turns {
+        if setup {
+            // Retrying cannot help until the project is fixed.
+            meta.hold_reason = Some(reason.to_string());
+            meta.save(&self.queue, ItemState::InProgress, item)?;
+            self.queue
+                .transition(item, ItemState::InProgress, ItemState::Hold)?;
+        } else if !refund && turn >= max_turns {
             meta.hold_reason = Some(format!(
                 "used {turn} of {max_turns} turns; the last one failed: {reason}"
             ));
@@ -561,7 +571,7 @@ pub(super) fn failure_kind(error: &PoolError, stalled: bool) -> &'static str {
         PoolError::NoCommits(_) => "no_commits",
         PoolError::Setup { .. } => "setup",
         PoolError::Spawn { .. } => "spawn",
-        PoolError::Git { .. } => "git",
+        PoolError::Git { .. } | PoolError::ProjectSetup(_) => "git",
         PoolError::GitHub { .. } => "github",
         _ => "other",
     }
