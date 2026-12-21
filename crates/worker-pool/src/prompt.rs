@@ -143,7 +143,10 @@ pub(crate) const WAITING: &str = "- When you start a command in the background, 
      notification that it finished, or wait with a bounded loop (e.g. under \
      `timeout`). Never poll with `pgrep -f` or `pkill -f` for text from your own \
      command line: the pattern matches the polling shell itself, so the loop never \
-     ends. Nothing must still be running when you give your summary.\n";
+     ends. Nothing must still be running when you give your summary.\n\
+     - Never stop, kill or restart a process you did not start, above all \
+     AI Worker Control (`aiworkercontrol`) itself, which is running you: killing \
+     it ends every agent's run. Stop only what you started, by its own pid.\n";
 
 /// The list of the project's spec files, by absolute path.
 pub(crate) fn specs_section(project: &Project) -> Result<String, PoolError> {
@@ -211,6 +214,7 @@ mod tests {
         assert!(a < b);
         assert!(!prompt.contains(".hidden"));
         assert!(prompt.contains("branch `ai/timesifter`, cut from `main`"));
+        assert!(prompt.contains("Never stop, kill or restart a process you did not start"));
     }
 
     #[test]
