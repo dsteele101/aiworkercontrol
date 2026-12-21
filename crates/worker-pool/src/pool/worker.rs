@@ -7,6 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use agent_backend::{AgentEvent, PlanUsage, Provider};
 use work_queue::{State as ItemState, WorkItem};
 
+use super::research::Slot;
 use super::run::{Finish, Kind, cut};
 use super::suggest::Evidence;
 use super::trace::Trace;
@@ -55,6 +56,17 @@ impl Shared {
             if self.retire(id) {
                 self.changed();
                 return;
+            }
+            match self.research_slot(id) {
+                Slot::Work => {}
+                Slot::Wait => {
+                    self.idle().await;
+                    continue;
+                }
+                Slot::Research(job) => {
+                    self.research(id, *job).await;
+                    continue;
+                }
             }
             let claimed = self.claim();
             if claimed.is_ok() && self.lock().last_error.take().is_some() {
@@ -142,7 +154,7 @@ impl Shared {
     /// Picks the provider for the next run per the plan-usage limits and
     /// the balancing scheme, or checks that `want` can run. `None` when it
     /// can't; without `want`, why is recorded for the dashboard.
-    fn pick(&self, config: &PoolConfig, want: Option<Provider>) -> Option<Pick> {
+    pub(super) fn pick(&self, config: &PoolConfig, want: Option<Provider>) -> Option<Pick> {
         let mut state = self.lock();
         let state = &mut *state;
         let chosen = state.picker.choose(config, &state.usage, unix_now(), want);
@@ -194,6 +206,7 @@ impl Shared {
             id,
             Activity::Working(Box::new(ActiveJob {
                 item: item.clone(),
+                research: false,
                 provider: config.provider.provider,
                 model: config.provider.model.clone().unwrap_or_default(),
                 effort: config.provider.effort.clone().unwrap_or_default(),
@@ -439,7 +452,7 @@ impl Shared {
 
     /// Stops using fallback `provider` after a failed run, until the active
     /// provider can run again.
-    fn suspend(&self, provider: Provider, reason: &str) {
+    pub(super) fn suspend(&self, provider: Provider, reason: &str) {
         let suspension = Suspension {
             error: reason.to_string(),
             since: unix_now(),
@@ -448,7 +461,7 @@ impl Shared {
         self.changed();
     }
 
-    fn set_activity(&self, id: usize, activity: Activity) {
+    pub(super) fn set_activity(&self, id: usize, activity: Activity) {
         self.lock().workers.insert(id, activity);
         self.changed();
     }
@@ -523,7 +536,7 @@ fn trace_stalled(trace: &Mutex<Trace>) -> bool {
 /// Whether a turn that failed with `error` failed because of the provider
 /// that ran it: its agent failed or committed nothing, or its CLI could not
 /// be set up or started.
-fn provider_at_fault(error: &PoolError) -> bool {
+pub(super) fn provider_at_fault(error: &PoolError) -> bool {
     matches!(
         error,
         PoolError::AgentFailed(_)
@@ -534,11 +547,12 @@ fn provider_at_fault(error: &PoolError) -> bool {
 }
 
 /// A coarse category for a failed turn, for grouping in the history.
-fn failure_kind(error: &PoolError, stalled: bool) -> &'static str {
+pub(super) fn failure_kind(error: &PoolError, stalled: bool) -> &'static str {
     match error {
         PoolError::AgentFailed(_) if stalled => "stalled",
         PoolError::AgentFailed(_) => "agent",
         PoolError::ProviderLimit(_) => "limit",
+        PoolError::TimeLimit(_) => "time_limit",
         PoolError::NoCommits(_) => "no_commits",
         PoolError::Setup { .. } => "setup",
         PoolError::Spawn { .. } => "spawn",
@@ -603,6 +617,7 @@ fn turn_record(
         metrics,
         tool_calls: trace.tool_calls,
         commits: trace.commits,
+        findings: None,
         lines_added: diff.map(|d| d.added),
         lines_removed: diff.map(|d| d.removed),
         files_changed: diff.map(|d| d.files),

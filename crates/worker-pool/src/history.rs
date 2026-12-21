@@ -16,6 +16,7 @@ use agent_backend::{PlanUsage, Provider, RunMetrics};
 use serde::{Deserialize, Serialize};
 use work_queue::Queue;
 
+pub(crate) use summary::window_points;
 pub use summary::{ItemSummary, QuotaSpend, summarize};
 
 use crate::{ItemMeta, PoolError};
@@ -39,7 +40,14 @@ pub enum TurnReason {
     Retry,
     /// Addressing feedback on the item's pull request.
     Rework,
+    /// Studying a project in research mode; the run's item is the
+    /// project's [`RESEARCH_ITEM`].
+    Research,
 }
+
+/// The item a project's research runs are recorded under. Hidden, so it can
+/// never be a real item's name.
+pub const RESEARCH_ITEM: &str = ".research";
 
 /// How a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +59,8 @@ pub enum TurnOutcome {
     Closed,
     /// Committed but not published: needs a person.
     Hold,
+    /// A research run that reported its findings, if any.
+    Reported,
     /// The turn failed.
     Failed,
 }
@@ -134,6 +144,9 @@ pub struct TurnRecord {
     pub tool_calls: BTreeMap<String, u32>,
     /// Commits the turn added.
     pub commits: u32,
+    /// For a research run that reported, how many new findings it added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<u32>,
     /// Lines the turn added, if it got as far as counting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines_added: Option<u64>,

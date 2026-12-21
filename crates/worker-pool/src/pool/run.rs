@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use agent_backend::{Job, Provider};
 use work_queue::{State as ItemState, WorkItem};
@@ -12,6 +12,7 @@ use work_queue::{State as ItemState, WorkItem};
 use super::trace::Trace;
 use super::worker::PR_LINE;
 use super::{PoolConfig, Shared, unix_now};
+use crate::agent::Halt;
 use crate::commands::{self, Tracker, TurnRef};
 use crate::history::REASSESSMENT_LIMIT;
 use crate::{PoolError, Project, PullRequests, agent, git, github, prompt};
@@ -201,10 +202,10 @@ impl Shared {
         let log = project.log_path(item);
         let outcome = self
             .run_agent(
-                id, item, project, config, &prompt, &worktree, fresh, &log, trace, turn,
+                id, item, project, config, &prompt, &worktree, fresh, &log, trace, turn, None,
             )
             .await?;
-        if outcome.halted {
+        if outcome.halted.is_some() {
             return Err(PoolError::ProviderLimit(config.provider.provider.label()));
         }
         lock(trace).stalled = outcome.stalled;
@@ -404,10 +405,12 @@ impl Shared {
     }
 
     /// Prepares the run's log, build cache and (in a fresh worktree) setup,
-    /// then runs the agent with `prompt` in `worktree`. The setup and each
-    /// of the agent's tool calls go to the command log as they end.
+    /// then runs the agent with `prompt` in `worktree`, stopping it when its
+    /// provider goes past a stop level or after `time_limit`, if given. The
+    /// setup and each of the agent's tool calls go to the command log as
+    /// they end.
     #[allow(clippy::too_many_arguments)] // One call site; a struct would only rename them.
-    async fn run_agent(
+    pub(super) async fn run_agent(
         &self,
         id: usize,
         item: &WorkItem,
@@ -419,6 +422,7 @@ impl Shared {
         log: &Path,
         trace: &Mutex<Trace>,
         turn: TurnRef,
+        time_limit: Option<Duration>,
     ) -> Result<agent::Outcome, PoolError> {
         let mut tracker = Tracker::new(turn);
         tokio::fs::write(log, "")
@@ -482,13 +486,26 @@ impl Shared {
             .push(("CARGO_TARGET_DIR".into(), build_cache.display().to_string()));
         invocation.env.push(("CARGO_BUILD_JOBS".into(), build_jobs));
         let started = Instant::now();
+        let over_limit = self.over_limit(config.provider.provider);
+        let halt = async {
+            match time_limit {
+                Some(limit) => tokio::select! {
+                    () = over_limit => Halt::Limit,
+                    () = tokio::time::sleep(limit) => Halt::TimeLimit(limit),
+                },
+                None => {
+                    over_limit.await;
+                    Halt::Limit
+                }
+            }
+        };
         let outcome = agent::run(
             &invocation,
             config.provider.provider.cli(),
             config.cli_dir.as_deref(),
             log,
             config.stall_after,
-            self.over_limit(config.provider.provider),
+            halt,
             |event| {
                 lock(trace).observe(&event);
                 self.record_commands(&tracker.observe(&event, commands::unix_ms()));

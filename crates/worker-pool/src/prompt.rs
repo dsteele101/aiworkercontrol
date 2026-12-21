@@ -139,14 +139,14 @@ const CHECKS: &str = "- Run the repository's own checks for what you changed, at
      you may use; leave both as they are.\n";
 
 /// How to wait for long-running commands without hanging the run.
-const WAITING: &str = "- When you start a command in the background, rely on your tool's \
+pub(crate) const WAITING: &str = "- When you start a command in the background, rely on your tool's \
      notification that it finished, or wait with a bounded loop (e.g. under \
      `timeout`). Never poll with `pgrep -f` or `pkill -f` for text from your own \
      command line: the pattern matches the polling shell itself, so the loop never \
      ends. Nothing must still be running when you give your summary.\n";
 
 /// The list of the project's spec files, by absolute path.
-fn specs_section(project: &Project) -> Result<String, PoolError> {
+pub(crate) fn specs_section(project: &Project) -> Result<String, PoolError> {
     let specs = spec_files(&project.spec_dir)?;
     if specs.is_empty() {
         return Ok(String::new());

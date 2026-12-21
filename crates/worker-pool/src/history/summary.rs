@@ -49,6 +49,11 @@ pub struct ItemSummary {
     pub stalled_turns: u32,
     /// Finished after a single run.
     pub first_pass: bool,
+    /// The project's research runs rather than a work item: see
+    /// [`super::RESEARCH_ITEM`].
+    pub research: bool,
+    /// New findings its research runs reported.
+    pub findings: u32,
     /// Some of its runs were made up from its sidecars afterwards, so its
     /// times (counted from when it was queued) and sizes are only estimates.
     pub backfilled: bool,
@@ -163,7 +168,7 @@ fn one(project: &str, item: &str, entries: &[&Entry], now: u64) -> Option<ItemSu
                         first_review.get_or_insert(t.ended_at);
                     }
                     TurnOutcome::Closed => finished = Some(("closed", t.ended_at)),
-                    TurnOutcome::Hold | TurnOutcome::Failed => {}
+                    TurnOutcome::Hold | TurnOutcome::Reported | TurnOutcome::Failed => {}
                 }
                 records.push((**t).clone());
             }
@@ -217,6 +222,8 @@ fn one(project: &str, item: &str, entries: &[&Entry], now: u64) -> Option<ItemSu
         fallback_turns: 0,
         stalled_turns: 0,
         first_pass: finished.is_some() && records.len() == 1,
+        research: item == super::RESEARCH_ITEM,
+        findings: 0,
         backfilled: records.iter().any(|r| r.backfilled),
         providers: Vec::new(),
         models: Vec::new(),
@@ -250,6 +257,7 @@ fn one(project: &str, item: &str, entries: &[&Entry], now: u64) -> Option<ItemSu
     for r in &records {
         s.failed_turns += u32::from(r.outcome == TurnOutcome::Failed);
         s.rework_turns += u32::from(r.reason == TurnReason::Rework);
+        s.findings += r.findings.unwrap_or(0);
         s.fallback_turns += u32::from(r.fallback);
         s.stalled_turns += u32::from(r.stalled);
         if !s.providers.contains(&r.provider) {
@@ -309,7 +317,7 @@ fn one(project: &str, item: &str, entries: &[&Entry], now: u64) -> Option<ItemSu
 
 /// Points a window's usage rose over a run. A window that reset during the
 /// run (its reset time changed) counts what it has used since.
-fn window_points(before: Option<UsageWindow>, after: Option<UsageWindow>) -> u32 {
+pub(crate) fn window_points(before: Option<UsageWindow>, after: Option<UsageWindow>) -> u32 {
     let (Some(before), Some(after)) = (before, after) else {
         return 0;
     };
@@ -371,6 +379,7 @@ mod tests {
             },
             tool_calls: BTreeMap::from([("Bash".to_string(), 2)]),
             commits: 1,
+            findings: None,
             lines_added: Some(5),
             lines_removed: Some(1),
             files_changed: Some(2),

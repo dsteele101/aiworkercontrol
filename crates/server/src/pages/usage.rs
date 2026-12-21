@@ -3,15 +3,26 @@
 
 use agent_backend::{PlanUsage, Provider, UsageWindow};
 use maud::{Markup, html};
-use worker_pool::{PoolSnapshot, Span, StopHit, UsageLimits};
+use worker_pool::{PoolSnapshot, ResearchSpend, Span, StopHit, UsageLimits};
 
 use super::{clip, duration, icon, layout, provider_mark, provider_value, unix_now};
 use crate::{AppState, Settings};
 
-/// The usage page: each enabled provider's windows against its limits.
-pub(crate) fn usage(app: &AppState, notice: Option<String>) -> Markup {
+/// How far back the usage page sums up research runs.
+const RESEARCH_SPEND_DAYS: u64 = 7;
+
+/// The usage page: each enabled provider's windows against its limits, and
+/// what research runs took of them. A `live` request is the page's own
+/// refresh, which skips reading the work history.
+pub(crate) fn usage(app: &AppState, notice: Option<String>, live: bool) -> Markup {
     let snapshot = app.pool().snapshot();
     let settings = app.settings();
+    let since = unix_now().saturating_sub(RESEARCH_SPEND_DAYS * 86_400);
+    let research = if live {
+        None
+    } else {
+        app.pool().research_spend(since).ok()
+    };
     let body = html! {
         div.pagehead {
             div {
@@ -24,8 +35,67 @@ pub(crate) fn usage(app: &AppState, notice: Option<String>) -> Markup {
             (usage_panel(&snapshot, &settings))
             p.muted.small style="margin-top:14px" { "Balancing: " (settings.balancing.scheme.label()) }
         }
+        @if let Some(spend) = &research {
+            (research_panel(spend, settings.research.workers))
+        }
     };
     layout("Usage", "usage", true, notice, body)
+}
+
+/// What research runs took of each provider's plan over the last week.
+fn research_panel(spend: &[ResearchSpend], workers: usize) -> Markup {
+    html! {
+        section.panel.rspend #research style="margin-top:18px" {
+            h3 { "Research, last " (RESEARCH_SPEND_DAYS) " days" }
+            @if spend.is_empty() {
+                p.muted {
+                    @if workers == 0 {
+                        "No research runs. "
+                        a href="/suggestions#research" { "Put workers in research mode" }
+                        " to have them study the projects."
+                    } @else {
+                        "No research runs yet."
+                    }
+                }
+            } @else {
+                div.scroll { table {
+                    tr {
+                        th { "Provider" }
+                        th.num { "Runs" }
+                        th.num { "Failed" }
+                        th.num title="New findings" { "Findings" }
+                        th.num title="Agent time" { "Time" }
+                        th.num title="Points of the session window" { "Session" }
+                        th.num title="Points of the weekly window" { "Weekly" }
+                        th.num { "Cost" }
+                    }
+                    @for s in spend {
+                        tr {
+                            td { span.inline-mark { (provider_mark(s.provider)) (s.provider.label()) } }
+                            td.num { (s.runs) }
+                            td.num { (s.failed) }
+                            td.num { (s.findings) }
+                            td.num { (duration(s.agent_s)) }
+                            td.num { (s.session_points) }
+                            td.num {
+                                (s.weekly_points)
+                                @if s.all_weekly_points > 0 {
+                                    span.muted.small { " of " (s.all_weekly_points) }
+                                }
+                            }
+                            td.num { "$" (format!("{:.2}", s.cost_micro_usd as f64 / 1e6)) }
+                        }
+                    }
+                } }
+                p.muted.small {
+                    "Points are how far each run moved the provider's usage windows. Providers report usage "
+                    "for the whole plan, so with other runs going at the same time they are upper bounds; "
+                    "\"of\" is what every run took in the same days. "
+                    a href="/history" { "Each run is in the history." }
+                }
+            }
+        }
+    }
 }
 
 /// Where a provider stands against its limits.

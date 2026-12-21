@@ -13,7 +13,8 @@ dashboard shows worker progress and holds the settings.
 | `work/{open,inprogress,inreview,closed,hold}/<project>/` | Work items, one file each, moved between states with their `.result.md` / `.meta.json` sidecars |
 | `work/usage.json` | Each provider's latest reported plan usage (git-ignored) |
 | `work/suggestions/<project>.json` | Suggested improvements to a project's agent instructions, and every version of its notes file (git-ignored) |
-| `work/history.jsonl` | Append-only ledger of every agent run and item event (git-ignored) |
+| `work/research/<project>.json` | Findings from workers in research mode, waiting to be made work items or rejected (git-ignored) |
+| `work/history.jsonl` | Append-only ledger of every agent run and item event; research runs are under each project's `.research` item (git-ignored) |
 | `work/commands.jsonl` | Append-only log of every tool call an agent made, timed, for debugging (git-ignored) |
 | `spec/<project>/` | Per-project spec files handed to the agents, including `AGENT-NOTES.md`, the suggestions the user accepted (git-ignored) |
 | `worktrees/` | Per-item git worktrees of target repos (git-ignored) |

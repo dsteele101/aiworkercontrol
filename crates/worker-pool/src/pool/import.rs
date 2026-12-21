@@ -6,7 +6,7 @@ use work_queue::{State as ItemState, WorkItem};
 use super::Supervisor;
 use crate::github::{self, PrState};
 use crate::history::EventKind;
-use crate::issues;
+use crate::issues::{self, Issue};
 use crate::{IssueSource, ItemMeta, PoolError, Project, git};
 
 impl Supervisor {
@@ -171,12 +171,7 @@ impl Supervisor {
 
         let item = WorkItem::new(&project.name, file);
         let body = match issue.number {
-            Some(number) => format!(
-                "Resolve issue #{number}: {title}\n\n{url}\n\n{description}\n",
-                title = issue.title,
-                url = issue.url,
-                description = issue.body.trim(),
-            ),
+            Some(number) => issue_body(number, &issue.title, &issue.url, &issue.body),
             None => format!(
                 "Do the work described at {url}: {title}\n\n{description}\n",
                 title = issue.title,
@@ -251,18 +246,14 @@ impl Supervisor {
                     .map(|i| i.file),
             );
         }
-        let mut open = issues::fetch_open(source).await?;
-        open.retain(|issue| !known.contains(&issue_file(issue.number)));
+        // Issues opened from research findings wait for the user's word,
+        // or were left for others.
+        let held = self.shared.issues_held_by_findings(project)?;
+        let open = untaken(issues::fetch_open(source).await?, &known, &held);
         let mut added = Vec::new();
         for issue in issues::ordered(open, source.order).into_iter().take(room) {
             let item = WorkItem::new(project, issue_file(issue.number));
-            let body = format!(
-                "Resolve issue #{number}: {title}\n\n{url}\n\n{description}\n",
-                number = issue.number,
-                title = issue.title,
-                url = issue.url,
-                description = issue.body.trim(),
-            );
+            let body = issue_body(issue.number, &issue.title, &issue.url, &issue.body);
             queue.add(ItemState::Open, &item, &body)?;
             ItemMeta {
                 title: Some(issue.title.clone()),
@@ -281,8 +272,30 @@ impl Supervisor {
 /// What names the items made from issues.
 const ISSUE_PREFIX: &str = "issue-";
 
-fn issue_file(number: u64) -> String {
+/// The `open` issues the issue source may bring in: those with no item in
+/// the queue (`known` files) and not `held` by research findings.
+fn untaken(
+    mut open: Vec<Issue>,
+    known: &std::collections::HashSet<String>,
+    held: &std::collections::BTreeSet<u64>,
+) -> Vec<Issue> {
+    open.retain(|issue| {
+        !known.contains(&issue_file(issue.number)) && !held.contains(&issue.number)
+    });
+    open
+}
+
+/// The file of the item made from issue `number`.
+pub(super) fn issue_file(number: u64) -> String {
     format!("{ISSUE_PREFIX}{number}.txt")
+}
+
+/// The text of the item made from issue `number`.
+pub(super) fn issue_body(number: u64, title: &str, url: &str, description: &str) -> String {
+    format!(
+        "Resolve issue #{number}: {title}\n\n{url}\n\n{description}\n",
+        description = description.trim(),
+    )
 }
 
 /// What names the items made from any other page: its link, as a short
@@ -343,6 +356,23 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic_in_result_fn)]
 
     use super::*;
+
+    #[test]
+    fn issues_in_the_queue_or_held_by_findings_are_not_taken_in() {
+        let issue = |number| Issue {
+            number,
+            title: format!("t{number}"),
+            body: String::new(),
+            url: String::new(),
+        };
+        let known = std::collections::HashSet::from([issue_file(1)]);
+        let held = std::collections::BTreeSet::from([2]);
+        let left: Vec<u64> = untaken(vec![issue(1), issue(2), issue(3)], &known, &held)
+            .into_iter()
+            .map(|i| i.number)
+            .collect();
+        assert_eq!(left, [3]);
+    }
 
     #[test]
     fn pages_are_named_after_their_links() {

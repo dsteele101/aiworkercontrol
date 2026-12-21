@@ -62,6 +62,14 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/suggestions/reject", post(reject_suggestion))
         .route("/suggestions/restore", post(restore_suggestion))
         .route("/suggestions/comment", post(comment_suggestion))
+        .route("/research", post(set_research))
+        .route("/research/focus", post(set_research_focus))
+        .route("/research/accept", post(accept_finding))
+        .route("/research/reject", post(reject_finding))
+        .route("/research/restore", post(restore_finding))
+        .route("/research/file", post(file_finding))
+        .route("/research/queue-issue", post(queue_filed_finding))
+        .route("/research/leave-issue", post(leave_filed_finding))
         .route("/notes", get(notes_page))
         .route("/notes/revert", post(revert_notes))
         .route("/notes/compact", post(compact_notes))
@@ -116,7 +124,7 @@ async fn usage_page(State(app): State<AppState>, Query(q): Query<DashboardQuery>
     } else {
         app.take_notice()
     };
-    Html(pages::usage(&app, notice).into_string())
+    Html(pages::usage(&app, notice, q.live.is_some()).into_string())
 }
 
 async fn settings_page(State(app): State<AppState>) -> Html<String> {
@@ -535,6 +543,215 @@ async fn restore_suggestion(
     };
     app.notify(message);
     Redirect::to("/suggestions")
+}
+
+/// The longest research run that can be set, in minutes: a day.
+const MAX_RESEARCH_MINUTES: u32 = 24 * 60;
+
+/// The most findings that can be allowed per run.
+const MAX_FINDINGS_PER_RUN: usize = 50;
+
+/// The most findings that can be allowed to wait.
+const MAX_PENDING_FINDINGS: usize = 500;
+
+/// The research settings. A field left out keeps its value, so the
+/// dashboard's stepper can post the worker count alone.
+#[derive(Deserialize)]
+struct ResearchForm {
+    workers: usize,
+    /// The project to research; empty for every project in turn.
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    instructions: Option<String>,
+    #[serde(default)]
+    time_limit_minutes: Option<u32>,
+    #[serde(default)]
+    findings_per_run: Option<usize>,
+    #[serde(default)]
+    max_pending: Option<usize>,
+    #[serde(default)]
+    failure_pause_minutes: Option<u32>,
+    #[serde(default)]
+    idle_pause_minutes: Option<u32>,
+    #[serde(default)]
+    back: Option<String>,
+}
+
+/// Checks that `value`, named `what`, is within `range`.
+fn within<T: PartialOrd + std::fmt::Display>(
+    what: &str,
+    value: T,
+    range: std::ops::RangeInclusive<T>,
+) -> Result<T, String> {
+    if range.contains(&value) {
+        Ok(value)
+    } else {
+        Err(format!(
+            "{what} must be from {} to {}",
+            range.start(),
+            range.end()
+        ))
+    }
+}
+
+async fn set_research(State(app): State<AppState>, Form(f): Form<ResearchForm>) -> Redirect {
+    let count = f.workers.min(MAX_WORKERS);
+    let result = app.update_settings(|s| {
+        s.research.workers = count;
+        if let Some(project) = f.project.as_deref().map(str::trim) {
+            if !project.is_empty() && !s.projects.iter().any(|p| p.name == project) {
+                return Err(format!("there is no project named {project}"));
+            }
+            s.research.project = Some(project.to_string()).filter(|p| !p.is_empty());
+        }
+        if let Some(instructions) = &f.instructions {
+            s.research.instructions = instructions.replace("\r\n", "\n").trim().to_string();
+        }
+        let r = &mut s.research;
+        if let Some(minutes) = f.time_limit_minutes {
+            r.time_limit_minutes = within("The time limit", minutes, 0..=MAX_RESEARCH_MINUTES)?;
+        }
+        if let Some(n) = f.findings_per_run {
+            r.findings_per_run = within("Findings per run", n, 1..=MAX_FINDINGS_PER_RUN)?;
+        }
+        if let Some(n) = f.max_pending {
+            r.max_pending = within("Findings waiting", n, 1..=MAX_PENDING_FINDINGS)?;
+        }
+        if let Some(minutes) = f.failure_pause_minutes {
+            r.failure_pause_minutes = within(
+                "The pause after a failure",
+                minutes,
+                0..=MAX_RESEARCH_MINUTES,
+            )?;
+        }
+        if let Some(minutes) = f.idle_pause_minutes {
+            r.idle_pause_minutes = within(
+                "The pause after nothing new",
+                minutes,
+                0..=MAX_RESEARCH_MINUTES,
+            )?;
+        }
+        Ok(())
+    });
+    if result.is_ok() && (f.instructions.is_some() || f.time_limit_minutes.is_some()) {
+        app.notify(match count {
+            0 => "Saved. No worker researches.".to_string(),
+            1 => "Saved. One worker researches.".to_string(),
+            n => format!("Saved. {n} workers research."),
+        });
+    }
+    report(&app, result);
+    back(f.back.as_deref())
+}
+
+#[derive(Deserialize)]
+struct FocusForm {
+    project: String,
+    #[serde(default)]
+    focus: String,
+}
+
+/// What research on one project should look at, on top of the focus for
+/// every project. Empty clears it.
+async fn set_research_focus(State(app): State<AppState>, Form(f): Form<FocusForm>) -> Redirect {
+    let focus = f.focus.replace("\r\n", "\n").trim().to_string();
+    let cleared = focus.is_empty();
+    let result = app.update_settings(|s| {
+        if !s.projects.iter().any(|p| p.name == f.project) {
+            return Err(format!("there is no project named {}", f.project));
+        }
+        if cleared {
+            s.research.focus.remove(&f.project);
+        } else {
+            s.research.focus.insert(f.project.clone(), focus);
+        }
+        Ok(())
+    });
+    if result.is_ok() {
+        app.notify(if cleared {
+            format!("Research on {} has no focus of its own now.", f.project)
+        } else {
+            format!("Saved the research focus for {}.", f.project)
+        });
+    }
+    report(&app, result);
+    Redirect::to("/suggestions#research")
+}
+
+#[derive(Deserialize)]
+struct FindingForm {
+    project: String,
+    id: u32,
+    /// Direction for the worker, added to the work item.
+    #[serde(default)]
+    comment: String,
+}
+
+async fn accept_finding(State(app): State<AppState>, Form(f): Form<FindingForm>) -> Redirect {
+    let message = match app.pool().accept_finding(&f.project, f.id, &f.comment) {
+        Ok(item) => format!("Finding {} is now the open work item {item}.", f.id),
+        Err(e) => format!("Could not make a work item of the finding: {e}"),
+    };
+    app.notify(message);
+    Redirect::to("/suggestions")
+}
+
+async fn reject_finding(State(app): State<AppState>, Form(f): Form<FindingForm>) -> Redirect {
+    let message = match app.pool().reject_finding(&f.project, f.id) {
+        Ok(()) => format!(
+            "Rejected finding {}. It is kept for {} days in case you change your mind, \
+             and later research will not report it again meanwhile.",
+            f.id,
+            app.settings().suggestion_retention_days
+        ),
+        Err(e) => format!("Could not reject the finding: {e}"),
+    };
+    app.notify(message);
+    Redirect::to("/suggestions")
+}
+
+async fn restore_finding(State(app): State<AppState>, Form(f): Form<FindingForm>) -> Redirect {
+    let message = match app.pool().restore_finding(&f.project, f.id) {
+        Ok(()) => format!("Restored finding {}.", f.id),
+        Err(e) => format!("Could not restore the finding: {e}"),
+    };
+    app.notify(message);
+    Redirect::to("/suggestions")
+}
+
+async fn file_finding(State(app): State<AppState>, Form(f): Form<FindingForm>) -> Redirect {
+    let message = match app.pool().file_finding(&f.project, f.id, &f.comment).await {
+        Ok(issue) => format!(
+            "Opened finding {} as issue #{} ({}). Add it to the work queue below, or leave it as an issue.",
+            f.id, issue.number, issue.url
+        ),
+        Err(e) => format!("Could not open the finding as an issue: {e}"),
+    };
+    app.notify(message);
+    Redirect::to("/suggestions#research")
+}
+
+async fn queue_filed_finding(State(app): State<AppState>, Form(f): Form<FindingForm>) -> Redirect {
+    let message = match app.pool().queue_filed_finding(&f.project, f.id) {
+        Ok(item) => format!("The issue of finding {} is now the work item {item}.", f.id),
+        Err(e) => format!("Could not add the issue to the work queue: {e}"),
+    };
+    app.notify(message);
+    Redirect::to("/suggestions#research")
+}
+
+async fn leave_filed_finding(State(app): State<AppState>, Form(f): Form<FindingForm>) -> Redirect {
+    let message = match app.pool().leave_filed_finding(&f.project, f.id) {
+        Ok(()) => format!(
+            "Left the issue of finding {} for others. The workers will not take it, \
+             and the issue source will not bring it in.",
+            f.id
+        ),
+        Err(e) => format!("Could not leave the issue: {e}"),
+    };
+    app.notify(message);
+    Redirect::to("/suggestions#research")
 }
 
 #[derive(Deserialize)]
@@ -1346,11 +1563,12 @@ fn report(app: &AppState, result: Result<(), String>) {
     }
 }
 
-/// Redirects to `/settings` or the dashboard, the only two pages that post
-/// a `back` value.
+/// Redirects to `/settings`, `/suggestions` or the dashboard, the only
+/// pages that post a `back` value.
 fn back(to: Option<&str>) -> Redirect {
     match to {
         Some("settings") => Redirect::to("/settings"),
+        Some("suggestions") => Redirect::to("/suggestions"),
         _ => Redirect::to("/"),
     }
 }

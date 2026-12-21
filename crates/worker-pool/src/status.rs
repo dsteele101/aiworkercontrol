@@ -54,15 +54,19 @@ pub struct WorkerStatus {
 pub enum Activity {
     /// Waiting for an item.
     Idle,
-    /// Carrying out an item.
+    /// Carrying out an item, or researching a project.
     Working(Box<ActiveJob>),
 }
 
 /// An item a worker is carrying out.
 #[derive(Debug, Clone)]
 pub struct ActiveJob {
-    /// The item.
+    /// The item. For a research run, a hidden stand-in named after the
+    /// worker, which is in no queue state.
     pub item: WorkItem,
+    /// Whether this is a research run on the item's project rather than
+    /// work on the item.
+    pub research: bool,
     /// The provider running it.
     pub provider: Provider,
     /// The model running it: the one configured, until the agent reports the

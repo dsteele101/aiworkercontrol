@@ -309,6 +309,7 @@ mod tests {
             follow_ci_logs: false,
             max_unreviewed_reworks: crate::DEFAULT_MAX_UNREVIEWED_REWORKS,
             claim_order: crate::ClaimOrder::default(),
+            research: crate::Research::default(),
         }
     }
 

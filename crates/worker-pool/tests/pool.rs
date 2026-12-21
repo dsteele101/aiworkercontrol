@@ -12,13 +12,15 @@ use agent_backend::{Auth, ModelOption, PlanUsage, Provider, ProviderConfig, Usag
 use work_queue::{Queue, State, WorkItem};
 use worker_pool::{
     Activity, Author, Balancing, BranchOutcome, ClaimOrder, Cleanup,
-    DEFAULT_MAX_UNREVIEWED_REWORKS, DEFAULT_STALL_AFTER, DEFAULT_SUGGESTION_RETENTION, NOTES_FILE,
-    PoolConfig, PoolError, PoolSnapshot, Project, ProviderUsage, PullRequests, ReviewChange,
-    Suggestion, SuggestionStatus, Supervisor, TurnOutcome, TurnReason, UsageLimits,
+    DEFAULT_MAX_UNREVIEWED_REWORKS, DEFAULT_STALL_AFTER, DEFAULT_SUGGESTION_RETENTION, FindingKind,
+    FindingStatus, NOTES_FILE, PoolConfig, PoolError, PoolSnapshot, Project, ProjectFindings,
+    ProviderUsage, PullRequests, RESEARCH_ITEM, Research, ReviewChange, Severity, Suggestion,
+    SuggestionStatus, Supervisor, TurnOutcome, TurnReason, UsageLimits,
 };
 
 /// Stands in for `gh`: records its arguments, and answers `pr list`,
-/// `pr create` and `pr view` the way the marker files beside it say.
+/// `pr create`, `pr view` and `issue create` the way the marker files beside
+/// it say. Issues it opens are numbered from 12.
 const FAKE_GH: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$@" >> "$here/gh.calls"
@@ -27,6 +29,11 @@ case "$1 $2" in
   "pr create")
     if [ -f "$here/gh.fail" ]; then echo 'boom from gh' >&2; exit 1; fi
     echo 'https://github.com/up/repo/pull/7' ;;
+  "issue create")
+    if [ -f "$here/gh.fail" ]; then echo 'boom from gh' >&2; exit 1; fi
+    n=$(cat "$here/gh.issues" 2>/dev/null || echo 11); n=$((n + 1)); echo $n > "$here/gh.issues"
+    echo 'Creating issue in up/repo'
+    echo "https://github.com/up/repo/issues/$n" ;;
   "pr view")
     if [ -f "$here/gh.view.json" ]; then cat "$here/gh.view.json"
     elif [ -f "$here/gh.merged" ]; then echo '{"state":"MERGED","headRefOid":"","reviews":[]}'
@@ -56,6 +63,14 @@ prompt=$(cat)
 echo "$@" >> "$(dirname "$0")/claude.calls"
 echo '{"type":"system","subtype":"init","model":"claude-test-1"}'
 case "$prompt" in
+  *"autonomous research agent"*"RESEARCH-FAIL"*)
+    echo '{"type":"result","is_error":true,"result":"could not research"}'
+    exit 1 ;;
+  *"autonomous research agent"*)
+    printf '%s' "$prompt" > "$(dirname "$0")/research-prompt.txt"
+    if git symbolic-ref -q HEAD >/dev/null; then echo "on a branch" > "$(dirname "$0")/research-branch.txt"; fi
+    echo '{"type":"result","is_error":false,"result":"I ran it.\n```json\n{\"findings\": [{\"title\": \"Slow start\", \"kind\": \"performance\", \"severity\": \"low\", \"detail\": \"Takes 9s.\"}, {\"title\": \"Save fails\", \"kind\": \"bug\", \"severity\": \"critical\", \"detail\": \"Saving loses the file.\", \"evidence\": \"ran save\"}, {\"title\": \"Do it!\", \"kind\": \"feature\", \"detail\": \"Already queued.\"}]}\n```"}'
+    exit 0 ;;
   *"Choose which AI model"*)
     case "$prompt" in
       *"<work-item"*"HARD"*"</work-item>"*) echo '{"type":"result","is_error":false,"result":"{\"choice\": 1}"}' ;;
@@ -233,6 +248,7 @@ fn fixture(items: &[(&str, &str)], workers: usize) -> Fixture {
         follow_ci_logs: false,
         max_unreviewed_reworks: DEFAULT_MAX_UNREVIEWED_REWORKS,
         claim_order: ClaimOrder::default(),
+        research: Research::default(),
     };
     Fixture {
         _dir: dir,
@@ -3199,4 +3215,384 @@ async fn a_link_that_cannot_be_imported_leaves_nothing_queued() {
     for state in State::ALL {
         assert!(queue.list(state).unwrap().is_empty(), "{state:?}");
     }
+}
+
+async fn wait_for_findings(
+    pool: &Supervisor,
+    done: impl Fn(&[ProjectFindings]) -> bool,
+) -> Vec<ProjectFindings> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let findings = pool.findings().unwrap();
+            if done(&findings) {
+                return findings;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("findings did not reach the expected state")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn research_workers_report_findings_while_the_others_take_items() {
+    let mut fx = fixture(&[("a.txt", "do it")], 2);
+    fx.config.research = Research {
+        workers: 1,
+        instructions: "Look at the login page.".into(),
+        findings_per_run: 5,
+        ..Research::default()
+    };
+    fx.config
+        .research
+        .focus
+        .insert("demo".into(), "Try saving.".into());
+    let queue = Queue::new(fx.root.join("work"));
+    let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
+    pool.start();
+
+    let findings = wait_for_findings(&pool, |f| !f.is_empty()).await;
+    wait_for(&pool, |s| {
+        queue.list(State::Closed).unwrap().len() == 1 && idle(s)
+    })
+    .await;
+    pool.stop();
+    wait_for(&pool, |s| s.workers.is_empty()).await;
+
+    let demo = &findings[0];
+    assert_eq!(demo.project, "demo");
+    // Most severe first; the one the queued item covers is left out.
+    let titles: Vec<_> = demo.open.iter().map(|f| f.title.as_str()).collect();
+    assert_eq!(titles, ["Save fails", "Slow start"]);
+    assert_eq!(demo.open[0].kind, FindingKind::Bug);
+    assert_eq!(demo.open[0].severity, Severity::Critical);
+    assert_eq!(demo.open[1].severity, Severity::Low);
+    assert_eq!(demo.open[0].evidence, "ran save");
+    assert_eq!(demo.open[0].found_by, Provider::Anthropic.label());
+
+    let bin = fx.root.join("bin");
+    let prompt = fs::read_to_string(bin.join("research-prompt.txt")).unwrap();
+    assert!(prompt.contains(
+        "<research-focus>\nLook at the login page.\n\nFor this project in particular:\n\
+         Try saving.\n</research-focus>"
+    ));
+    assert!(prompt.contains("- do it ("), "{prompt}");
+    assert!(prompt.contains("You have 90 minutes in all."));
+    assert!(prompt.contains("Report at most 5,"));
+    assert!(prompt.contains("SPEC.md"));
+    assert!(
+        !bin.join("research-branch.txt").exists(),
+        "research ran on a branch"
+    );
+    // Only the item went through a regular run; the scratch worktree is gone.
+    assert_eq!(
+        queue.list(State::Closed).unwrap(),
+        [WorkItem::new("demo", "a.txt")]
+    );
+    assert!(!fx.root.join("repo-worktrees/.research-2").exists());
+    // Further runs report the same findings, which are not added twice.
+    assert_eq!(pool.findings().unwrap()[0].open.len(), 2);
+
+    // Each research run is in the history, under the project's research.
+    let history = pool.history().unwrap();
+    let research = history
+        .iter()
+        .find(|s| s.item == RESEARCH_ITEM)
+        .expect("no research in the history");
+    assert!(research.research);
+    assert_eq!(research.findings, 2);
+    let first = &research.records[0];
+    assert_eq!(first.reason, TurnReason::Research);
+    assert_eq!(first.outcome, TurnOutcome::Reported);
+    assert_eq!(first.findings, Some(2));
+    assert!(!history.iter().find(|s| s.item == "a.txt").unwrap().research);
+    let spend = pool.research_spend(0).unwrap();
+    assert_eq!(spend.len(), 1);
+    assert_eq!(spend[0].provider, Provider::Anthropic);
+    assert_eq!(spend[0].runs, research.turns);
+    assert_eq!(spend[0].findings, 2);
+    assert!(pool.research_spend(u64::MAX).unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fallback_that_fails_research_is_set_aside_and_research_goes_on() {
+    let mut fx = fixture(&[], 1);
+    fs::create_dir_all(fx.root.join("work")).unwrap();
+    record_claude_usage(&fx, 100);
+    fx.config.fallbacks = vec![ProviderConfig::new(
+        Provider::Deepseek,
+        Auth::ApiKey { key: "k".into() },
+    )];
+    fx.config.research = Research {
+        workers: 1,
+        instructions: "RESEARCH-FAIL".into(),
+        ..Research::default()
+    };
+    let pool = Supervisor::new(Queue::new(fx.root.join("work")), fx.config.clone()).unwrap();
+    pool.start();
+
+    // Deepseek fails the run: it is set aside, as it would be for an item.
+    let snapshot = wait_for(&pool, |s| !s.suspended.is_empty() && idle(s)).await;
+    assert_eq!(
+        snapshot.suspended,
+        vec![(
+            Provider::Deepseek,
+            "agent failed: could not research".into()
+        )]
+    );
+
+    // The worker does not wait out the failure pause: once Claude may run
+    // again (here by override), the suspension lifts and research goes on
+    // there at once. Claude's own failure is the research's, so it pauses.
+    pool.override_stop(Provider::Anthropic);
+    let runs = |pool: &Supervisor| -> Vec<(Provider, bool, bool)> {
+        pool.history()
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.item == RESEARCH_ITEM)
+            .flat_map(|s| s.records)
+            .map(|r| (r.provider, r.fallback, r.refunded))
+            .collect()
+    };
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while runs(&pool).len() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("research did not run again on Claude");
+    wait_for(&pool, idle).await;
+    pool.stop();
+    wait_for(&pool, |s| s.workers.is_empty()).await;
+
+    assert_eq!(
+        runs(&pool),
+        [
+            (Provider::Deepseek, true, true),
+            (Provider::Anthropic, false, false)
+        ]
+    );
+    assert!(pool.snapshot().suspended.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn findings_become_work_items_or_are_rejected_and_restored() {
+    let mut fx = fixture(&[], 1);
+    fx.config.research = Research {
+        workers: 1,
+        ..Research::default()
+    };
+    let queue = Queue::new(fx.root.join("work"));
+    let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
+    pool.start();
+    let findings = wait_for_findings(&pool, |f| !f.is_empty()).await;
+    pool.stop();
+    wait_for(&pool, |s| s.workers.is_empty()).await;
+    let id = |title: &str| {
+        findings[0]
+            .open
+            .iter()
+            .find(|f| f.title == title)
+            .unwrap()
+            .id
+    };
+    let (save, slow) = (id("Save fails"), id("Slow start"));
+
+    let item = pool.accept_finding("demo", save, "Keep it small.").unwrap();
+    assert_eq!(item, WorkItem::new("demo", "research-2-save-fails.txt"));
+    let body = queue.read(State::Open, &item).unwrap();
+    assert!(body.starts_with("Save fails\n"), "{body}");
+    assert!(body.contains("Saving loses the file."));
+    assert!(body.contains("(bug, critical severity)"));
+    assert!(body.contains("Keep it small."));
+    assert!(matches!(
+        pool.accept_finding("demo", save, ""),
+        Err(PoolError::FindingState(_))
+    ));
+
+    pool.reject_finding("demo", slow).unwrap();
+    let listed = &pool.findings().unwrap()[0];
+    // With no work item covering it, the third finding is kept.
+    let open: Vec<_> = listed.open.iter().map(|f| f.title.as_str()).collect();
+    assert_eq!(open, ["Do it!"]);
+    assert_eq!(listed.accepted, 1);
+    assert_eq!(listed.rejected[0].status, FindingStatus::Rejected);
+    assert!(matches!(
+        pool.reject_finding("demo", slow),
+        Err(PoolError::FindingState(_))
+    ));
+    pool.restore_finding("demo", slow).unwrap();
+    assert!(
+        pool.findings().unwrap()[0]
+            .open
+            .iter()
+            .any(|f| f.id == slow)
+    );
+    assert!(matches!(
+        pool.restore_finding("demo", 99),
+        Err(PoolError::NoFinding(99))
+    ));
+}
+
+/// Saves `titles` as pending findings of the fixture's project, numbered
+/// from 1.
+fn save_findings(fx: &Fixture, titles: &[&str]) {
+    let findings: Vec<_> = titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            format!(
+                r#"{{"id":{},"title":"{title}","kind":"bug","severity":"high","detail":"It breaks.","found_by":"Anthropic","created_at":0,"status":"pending"}}"#,
+                i + 1
+            )
+        })
+        .collect();
+    let dir = fx.root.join("work/research");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("demo.json"),
+        format!(
+            r#"{{"next_id":{},"findings":[{}]}}"#,
+            titles.len(),
+            findings.join(",")
+        ),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn findings_open_as_issues_then_join_the_queue_or_stay_issues() {
+    let mut fx = fixture(&[], 1);
+    save_findings(&fx, &["Save fails", "Load hangs", "Undo lost"]);
+    let queue = Queue::new(fx.root.join("work"));
+    let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
+
+    // Without a GitHub repository there is nowhere to open it.
+    assert!(matches!(
+        pool.file_finding("demo", 1, "").await,
+        Err(PoolError::NoIssueRepo(_))
+    ));
+
+    fx.config.projects[0].pr = Some(PullRequests {
+        push_remote: "origin".into(),
+        repo: "up/repo".into(),
+        base: "main".into(),
+        draft: false,
+    });
+    let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
+    let issue = pool
+        .file_finding("demo", 1, "Check the autosave too.")
+        .await
+        .unwrap();
+    assert_eq!(issue.number, 12);
+    assert_eq!(issue.url, "https://github.com/up/repo/issues/12");
+    let calls = fs::read_to_string(fx.root.join("bin/gh.calls")).unwrap();
+    assert!(
+        calls.contains("issue create --repo up/repo --title Save fails --body It breaks."),
+        "{calls}"
+    );
+    assert!(calls.contains("Check the autosave too."), "{calls}");
+    let listed = &pool.findings().unwrap()[0];
+    assert_eq!(listed.filed[0].id, 1);
+    assert_eq!(listed.filed[0].status, FindingStatus::Filed);
+    assert_eq!(listed.filed[0].issue.as_ref(), Some(&issue));
+    assert!(listed.open.iter().all(|f| f.id != 1));
+    // Nothing is queued until the user says so, and it is filed only once.
+    assert!(queue.list(State::Open).unwrap().is_empty());
+    assert!(matches!(
+        pool.file_finding("demo", 1, "").await,
+        Err(PoolError::FindingState(1))
+    ));
+    assert!(matches!(
+        pool.accept_finding("demo", 1, ""),
+        Err(PoolError::FindingState(1))
+    ));
+
+    // Left for others, then queued after all: it becomes the issue's item.
+    pool.leave_filed_finding("demo", 1).unwrap();
+    let listed = &pool.findings().unwrap()[0];
+    assert!(listed.filed.is_empty());
+    assert_eq!(listed.left[0].status, FindingStatus::LeftAsIssue);
+    let item = pool.queue_filed_finding("demo", 1).unwrap();
+    assert_eq!(item, WorkItem::new("demo", "issue-12.txt"));
+    let body = queue.read(State::Open, &item).unwrap();
+    assert!(
+        body.starts_with("Resolve issue #12: Save fails\n\nhttps://github.com/up/repo/issues/12\n"),
+        "{body}"
+    );
+    let meta = pool.meta(State::Open, &item).unwrap();
+    assert_eq!(meta.title.as_deref(), Some("Save fails"));
+    assert_eq!(meta.issue_url.as_deref(), Some(issue.url.as_str()));
+    let listed = &pool.findings().unwrap()[0];
+    assert!(listed.left.is_empty());
+    assert_eq!(listed.accepted, 1);
+    assert!(matches!(
+        pool.queue_filed_finding("demo", 1),
+        Err(PoolError::FindingState(1))
+    ));
+
+    // An issue the issue source took in already is not queued twice.
+    let issue = pool.file_finding("demo", 2, "").await.unwrap();
+    assert_eq!(issue.number, 13);
+    let taken = WorkItem::new("demo", "issue-13.txt");
+    queue.add(State::Open, &taken, "Resolve issue #13").unwrap();
+    assert_eq!(pool.queue_filed_finding("demo", 2).unwrap(), taken);
+    assert_eq!(
+        queue.read(State::Open, &taken).unwrap(),
+        "Resolve issue #13"
+    );
+    assert_eq!(queue.list(State::Open).unwrap().len(), 2);
+
+    // A failure to open the issue leaves the finding as it was.
+    fs::write(fx.root.join("bin/gh.fail"), "").unwrap();
+    assert!(pool.file_finding("demo", 3, "").await.is_err());
+    let listed = &pool.findings().unwrap()[0];
+    assert_eq!(listed.open[0].id, 3);
+    assert!(listed.open[0].issue.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn research_skips_unknown_projects_and_ones_with_enough_findings_pending() {
+    let mut fx = fixture(&[], 1);
+    let pending: Vec<_> = (1..=20)
+        .map(|id| {
+            format!(
+                r#"{{"id":{id},"title":"t{id}","kind":"bug","detail":"d","found_by":"x","created_at":0,"status":"pending"}}"#
+            )
+        })
+        .collect();
+    let dir = fx.root.join("work/research");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("demo.json"),
+        format!(r#"{{"next_id":20,"findings":[{}]}}"#, pending.join(",")),
+    )
+    .unwrap();
+    for project in [None, Some("elsewhere".to_string())] {
+        fx.config.research = Research {
+            workers: 1,
+            project,
+            ..Research::default()
+        };
+        let pool = Supervisor::new(Queue::new(fx.root.join("work")), fx.config.clone()).unwrap();
+        pool.start();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        pool.stop();
+        wait_for(&pool, |s| s.workers.is_empty()).await;
+        assert_eq!(pool.findings().unwrap()[0].open.len(), 20);
+    }
+    assert!(!fx.root.join("bin/research-prompt.txt").exists());
+
+    // Allowing more findings to wait lets the research go on.
+    fx.config.research = Research {
+        workers: 1,
+        max_pending: 21,
+        ..Research::default()
+    };
+    let pool = Supervisor::new(Queue::new(fx.root.join("work")), fx.config.clone()).unwrap();
+    pool.start();
+    wait_for_findings(&pool, |f| f[0].open.len() > 20).await;
+    pool.stop();
+    wait_for(&pool, |s| s.workers.is_empty()).await;
+    assert!(fx.root.join("bin/research-prompt.txt").exists());
 }

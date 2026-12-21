@@ -1,10 +1,32 @@
 //! The few git operations a worker needs.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use tokio::process::Command;
 
 use crate::PoolError;
+
+/// One lock per repository, by its common git directory, which its
+/// worktrees share: fetches into one repository take turns, because two
+/// fetches updating the same remote-tracking ref at once fail to lock it.
+static FETCH_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(Mutex::default);
+
+/// The fetch lock of the repository `dir` (the repository or one of its
+/// worktrees) is in.
+async fn fetch_lock(dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    let common = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await
+    .map(|out| PathBuf::from(out.trim()))
+    .unwrap_or_else(|_| dir.to_path_buf());
+    let mut locks = FETCH_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(locks.entry(common).or_default())
+}
 
 /// Checks out a fresh worktree of `repo` at `path` on `branch`, reset to
 /// `base`, which is first brought up to date with its remote (see
@@ -29,11 +51,34 @@ pub(crate) async fn prepare_worktree(
         .map(drop)
 }
 
+/// Checks out a fresh worktree of `repo` at `path` with a detached head at
+/// `base`, first brought up to date with its remote (see [`fetch_base`]),
+/// for work that is never committed. A worktree left at `path` by an earlier
+/// run is removed first.
+pub(crate) async fn prepare_scratch_worktree(
+    repo: &Path,
+    base: &str,
+    path: &Path,
+) -> Result<(), PoolError> {
+    fetch_base(repo, base).await?;
+    remove_worktree(repo, path).await?;
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(PoolError::io("create", parent))?;
+    }
+    let path = path.to_string_lossy();
+    git(repo, &["worktree", "add", "--detach", &path, base])
+        .await
+        .map(drop)
+}
+
 /// Brings `base` up to date when it names a branch of one of `repo`'s remotes
 /// (`origin/main`), so an item starts from that remote's current tip rather
 /// than from wherever the last fetch left it. A base that is not one (`main`,
 /// a tag, a commit) is left alone. A failed fetch is an error: starting on a
-/// stale base is what this exists to prevent.
+/// stale base is what this exists to prevent. Workers starting at once,
+/// such as research workers when the pool starts, fetch one at a time.
 async fn fetch_base(repo: &Path, base: &str) -> Result<(), PoolError> {
     let Some((remote, branch)) = base.split_once('/') else {
         return Ok(());
@@ -42,6 +87,8 @@ async fn fetch_base(repo: &Path, base: &str) -> Result<(), PoolError> {
         return Ok(());
     }
     let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+    let lock = fetch_lock(repo).await;
+    let _turn = lock.lock().await;
     git(repo, &["fetch", "--quiet", remote, &refspec])
         .await
         .map(drop)
@@ -407,6 +454,53 @@ mod tests {
             ],
         );
         (upstream, repo)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn fetches_into_one_repository_take_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let (upstream, repo) = clone_of_upstream(dir.path());
+        for round in 0..5 {
+            sh(
+                &upstream,
+                &["commit", "-q", "--allow-empty", "-m", &format!("r{round}")],
+            );
+            // From the repository and from one of its worktrees, all at once.
+            let worktree = dir.path().join(format!("wt{round}"));
+            sh(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--detach",
+                    worktree.to_str().unwrap(),
+                ],
+            );
+            let fetches: Vec<_> = (0..8)
+                .map(|i| {
+                    let at = if i % 2 == 0 {
+                        repo.clone()
+                    } else {
+                        worktree.clone()
+                    };
+                    tokio::spawn(async move { fetch_base(&at, "origin/main").await })
+                })
+                .collect();
+            for fetch in fetches {
+                fetch.await.unwrap().unwrap();
+            }
+        }
+        assert_eq!(
+            sh(&repo, &["rev-parse", "origin/main"]),
+            sh(&upstream, &["rev-parse", "main"])
+        );
+        // Both lead to the same lock.
+        let worktree = dir.path().join("wt0");
+        assert!(Arc::ptr_eq(
+            &fetch_lock(&repo).await,
+            &fetch_lock(&worktree).await
+        ));
     }
 
     #[tokio::test]

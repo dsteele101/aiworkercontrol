@@ -5,6 +5,7 @@ mod cleanup;
 mod import;
 mod issue_report;
 mod model;
+mod research;
 mod review;
 mod run;
 mod suggest;
@@ -18,7 +19,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_backend::{Provider, ProviderConfig};
 use tokio::sync::{Notify, watch};
@@ -30,7 +31,8 @@ use crate::commands::{CommandLog, CommandRecord};
 use crate::history::{self, Entry as LedgerEntry, ItemSummary, Ledger, Stage, StageChange};
 use crate::usage::{self, UsageMap};
 use crate::{
-    Activity, Balancing, ItemMeta, PoolError, PoolSnapshot, Project, UsageLimits, WorkerStatus,
+    Activity, Balancing, ItemMeta, PoolError, PoolSnapshot, Project, Research, UsageLimits,
+    WorkerStatus,
 };
 
 /// The default for [`PoolConfig::stall_after`].
@@ -91,6 +93,9 @@ pub struct PoolConfig {
     pub max_unreviewed_reworks: u32,
     /// The order in which workers take new items from `open`.
     pub claim_order: ClaimOrder,
+    /// How many workers research projects instead of taking items, and
+    /// what they look at.
+    pub research: Research,
 }
 
 /// Owns the workers. Cheap to clone; every clone controls the same pool.
@@ -119,6 +124,8 @@ struct Shared {
     /// Held while a project's suggestions are read, changed and saved, so
     /// evaluations finishing together do not overwrite one another.
     notes_lock: Mutex<()>,
+    /// Held while a project's research findings are read, changed and saved.
+    research_lock: Mutex<()>,
 }
 
 #[derive(Debug, Default)]
@@ -130,6 +137,14 @@ struct State {
     limited: Option<String>,
     /// Projects whose notes an agent is compacting now.
     compacting: BTreeSet<String>,
+    /// Where research workers start looking for the next project to
+    /// research, so the projects take turns.
+    research_next: usize,
+    /// Research workers waiting after a failed run, until when.
+    research_backoff: BTreeMap<usize, Instant>,
+    /// Research findings being opened as issues now, by project and number,
+    /// so a second click does not open the same issue twice.
+    filing: BTreeSet<(String, u32)>,
 }
 
 impl Supervisor {
@@ -165,6 +180,7 @@ impl Supervisor {
                 command_log,
                 stages: Mutex::new(stages),
                 notes_lock: Mutex::new(()),
+                research_lock: Mutex::new(()),
             }),
         })
     }

@@ -10,8 +10,8 @@ use agent_backend::AgentEvent;
 use maud::{Markup, PreEscaped, html};
 use work_queue::{State as ItemState, WorkItem};
 use worker_pool::{
-    ActiveJob, Activity, ItemMeta, ItemSummary, PoolSnapshot, Project, TurnOutcome, TurnReason,
-    TurnRecord,
+    ActiveJob, Activity, ItemMeta, ItemSummary, PoolSnapshot, Project, RESEARCH_ITEM, TurnOutcome,
+    TurnReason, TurnRecord,
 };
 
 use super::usage::usage_strip;
@@ -241,6 +241,10 @@ pub(crate) fn dashboard(
         .flat_map(|(state, list)| list.iter().map(move |item| (*state, item)))
         .map(|(state, item)| queue_row(app, &settings, &snapshot, &projects, state, item, now))
         .collect();
+    // A research run has no queue row; its worker's stand-in item opens it.
+    let research = selected.and_then(|s| ResearchView::find(s, &snapshot, &projects));
+    let researching = research_runs(&snapshot);
+    let selected_item = selected;
     let selected = selected.and_then(|s| rows.iter().find(|r| r.item.to_string() == s));
     // The work history is a whole file to read, so only full page loads do.
     let history = if live {
@@ -257,11 +261,14 @@ pub(crate) fn dashboard(
     });
 
     let body = html! {
-        (status_section(&snapshot, &settings, hold_full, &rows))
+        (status_section(&snapshot, &settings, hold_full, &rows, researching.len()))
         div #usage data-live { (usage_strip(&snapshot, &settings)) }
-        (queue_section(&settings, &rows, selected.map(|r| r.item)))
+        (queue_section(&settings, &rows, &researching, selected_item))
         @if let Some(history) = &history { (timeline(history)) }
-        (inspector(selected, runs))
+        @match &research {
+            Some(view) => (research_inspector(view, &settings)),
+            None => (inspector(selected, runs)),
+        }
     };
     layout("Dashboard", "dashboard", true, notice, body)
 }
@@ -272,9 +279,14 @@ fn status_section(
     settings: &Settings,
     hold_full: bool,
     rows: &[QueueRow],
+    researching: usize,
 ) -> Markup {
     let count = |group: &str| rows.iter().filter(|r| r.group() == group).count();
-    let (running, attention, queued) = (count("inprogress"), count("attention"), count("open"));
+    let (running, attention, queued) = (
+        count("inprogress") + researching,
+        count("attention"),
+        count("open"),
+    );
     let idle_reason = if !snapshot.running {
         None
     } else if snapshot.limited.is_some() {
@@ -327,6 +339,21 @@ fn status_section(
                             button disabled[settings.workers >= MAX_WORKERS] aria-label="More workers" { "+" }
                         }
                     }
+                    a.ctl-label href="/suggestions#research"
+                        title="Workers that study a project, run it and report findings instead of taking work items" {
+                        "Research"
+                    }
+                    span.stepper {
+                        form.inline method="post" action="/research" {
+                            input type="hidden" name="workers" value=(settings.research.workers.saturating_sub(1));
+                            button disabled[settings.research.workers == 0] aria-label="Fewer research workers" { "−" }
+                        }
+                        b { (settings.research.workers) }
+                        form.inline method="post" action="/research" {
+                            input type="hidden" name="workers" value=(settings.research.workers + 1);
+                            button disabled[settings.research.workers >= settings.workers] aria-label="More research workers" { "+" }
+                        }
+                    }
                     form.inline method="post" action="/intake" {
                         input type="hidden" name="on" value=(!snapshot.intake);
                         @if snapshot.intake {
@@ -351,6 +378,16 @@ fn status_section(
                 }
                 @for worker in &snapshot.workers {
                     @match &worker.activity {
+                        Activity::Working(job) if job.research => {
+                            span.wchip.research {
+                                span.dot {}
+                                a data-inspect href={ "/?item=" (url_encode(&job.item.to_string())) }
+                                    title="Watch this research run" {
+                                    "Worker " (worker.id + 1) " · researching " (job.item.project)
+                                }
+                                span.timer { (elapsed(job.started)) }
+                            }
+                        }
                         Activity::Working(job) => {
                             span.wchip {
                                 span.dot {}
@@ -364,7 +401,9 @@ fn status_section(
                             span.wchip.idle {
                                 span.dot {}
                                 "Worker " (worker.id + 1) " · "
-                                @if worker.id >= snapshot.target_workers || !snapshot.running { "stopping" } @else { "idle" }
+                                @if worker.id >= snapshot.target_workers || !snapshot.running { "stopping" }
+                                @else if settings.research.is_research_worker(worker.id, settings.workers) { "research, waiting" }
+                                @else { "idle" }
                             }
                         }
                     }
@@ -380,10 +419,18 @@ fn status_section(
 /// The queue: project and attention filters, and a group of rows per kind
 /// of item. Every toggle is a checkbox the rows react to in CSS, so none of
 /// it is lost when the live section is swapped.
-fn queue_section(settings: &Settings, rows: &[QueueRow], selected: Option<&WorkItem>) -> Markup {
+/// The queue's groups. `researching` are the research runs going on, listed
+/// in progress with the items; `selected` is what the inspector has open.
+fn queue_section(
+    settings: &Settings,
+    rows: &[QueueRow],
+    researching: &[ResearchRun],
+    selected: Option<&str>,
+) -> Markup {
     let names: BTreeSet<&str> = rows
         .iter()
         .map(|r| r.item.project.as_str())
+        .chain(researching.iter().map(|r| r.job.item.project.as_str()))
         .chain(settings.projects.iter().map(|p| p.name.as_str()))
         .collect();
     let filter_css: String = names
@@ -425,7 +472,8 @@ fn queue_section(settings: &Settings, rows: &[QueueRow], selected: Option<&WorkI
                 div.groups {
                     @for (key, title, ico, color) in GROUPS {
                         @let mut list: Vec<&QueueRow> = rows.iter().filter(|r| r.group() == key).collect();
-                        (group(key, title, ico, color, &mut list, selected, key == "attention" && held))
+                        @let research = if key == "inprogress" { researching } else { &[] };
+                        (group(key, title, ico, color, &mut list, research, selected, key == "attention" && held))
                     }
                 }
             }
@@ -433,17 +481,21 @@ fn queue_section(settings: &Settings, rows: &[QueueRow], selected: Option<&WorkI
     }
 }
 
-/// One group of the queue. Past `GROUP_ROWS` rows, the rest wait behind a
-/// "more" row; items that need attention are never hidden.
+/// One group of the queue, with any `research` runs first. Past `GROUP_ROWS`
+/// item rows, the rest wait behind a "more" row; items that need attention,
+/// and research runs, are never hidden.
+#[allow(clippy::too_many_arguments)] // One call site; a struct would only rename them.
 fn group(
     key: &str,
     title: &str,
     ico: &str,
     color: &str,
     rows: &mut [&QueueRow],
-    selected: Option<&WorkItem>,
+    research: &[ResearchRun],
+    selected: Option<&str>,
     held: bool,
 ) -> Markup {
+    let total = rows.len() + research.len();
     if key == "closed" {
         // Most recently closed first.
         rows.sort_by_key(|r| r.age.unwrap_or(u64::MAX));
@@ -457,9 +509,9 @@ fn group(
     };
     let hidden = rows.len() - shown;
     html! {
-        section.group.empty[rows.is_empty()] id={ "grp-" (key) } style={ "--gc: " (color) } {
+        section.group.empty[total == 0] id={ "grp-" (key) } style={ "--gc: " (color) } {
             div.ghead {
-                label.gl for={ "g-" (key) } { (icon(ico)) (title) span.n { "(" (rows.len()) ")" } }
+                label.gl for={ "g-" (key) } { (icon(ico)) (title) span.n { "(" (total) ")" } }
                 @if held {
                     span.gacts {
                         form.inline method="post" action="/resume-all" {
@@ -473,15 +525,67 @@ fn group(
                 label.chev for={ "g-" (key) } aria-label={ "Show or hide " (title) } { (icon("chev")) }
             }
             div.rows {
+                @for run in research {
+                    (research_row(run, selected == Some(run.job.item.to_string().as_str())))
+                }
                 @for (i, row) in rows.iter().enumerate() {
-                    (row_markup(row, i >= shown, selected == Some(row.item)))
+                    (row_markup(row, i >= shown, selected == Some(row.item.to_string().as_str())))
                 }
                 @if hidden > 0 {
                     label.rmore.rm for={ "m-" (key) } { "+" (hidden) " more" }
                     label.rmore.rless for={ "m-" (key) } { "Show fewer" }
                 }
-                @if rows.is_empty() { div.rempty { "Nothing here" } }
+                @if total == 0 { div.rempty { "Nothing here" } }
             }
+        }
+    }
+}
+
+/// A research run going on: its worker and what that worker is doing.
+struct ResearchRun<'a> {
+    id: usize,
+    job: &'a ActiveJob,
+}
+
+/// The research runs going on now, by worker.
+fn research_runs(snapshot: &PoolSnapshot) -> Vec<ResearchRun<'_>> {
+    snapshot
+        .workers
+        .iter()
+        .filter_map(|w| match &w.activity {
+            Activity::Working(job) if job.research => Some(ResearchRun { id: w.id, job }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A research run's row among the items in progress. It opens the run's
+/// live view in the inspector, like an item's row opens the item.
+fn research_row(run: &ResearchRun, selected: bool) -> Markup {
+    let item = &run.job.item;
+    let project = &item.project;
+    let class = format!(
+        "qrow research p-{}{}",
+        slug(project),
+        if selected { " sel" } else { "" }
+    );
+    let text = format!("{item} research on {project} researching").to_lowercase();
+    html! {
+        div class=(class) data-text=(text) style={ "--hue: hsl(" (project_hue(project)) " 65% 55%)" } {
+            div.st { span.badge-st.info title="A research run: studying the project, running it and trying it out" { (icon("search")) "Researching" } }
+            div.ttl {
+                span.rproj { i {} (project) }
+                a.open data-inspect href={ "/?item=" (url_encode(&item.to_string())) } title="Watch this research run" {
+                    "Research on " (project)
+                }
+            }
+            div.who { (provider_mark(run.job.provider)) b { "Worker " (run.id + 1) } }
+            div.prog {
+                div.txt { span { (job_activity(run.job)) } span.timer { (elapsed(run.job.started)) } }
+                div.track.run { b {} }
+            }
+            div.age {}
+            div.acts { a.btn.sm href="/suggestions#research" title="What research has found" { "Findings" } }
         }
     }
 }
@@ -627,11 +731,21 @@ fn timeline(history: &[ItemSummary]) -> Markup {
                         @let (verb, color) = outcome(run);
                         li style={ "--tc: " (color) } {
                             time { (ago(now.saturating_sub(run.ended_at))) " · " (run.provider.label()) }
-                            span.what title={ (run.project) "/" (run.item) " " (verb) } {
-                                a data-inspect href={ "/?item=" (url_encode(&format!("{}/{}", run.project, run.item))) } {
-                                    b { (run.item) }
+                            @if run.reason == TurnReason::Research {
+                                span.what title={ "Research on " (run.project) " " (verb) } {
+                                    a href="/suggestions#research" { b { "Research on " (run.project) } }
+                                    " " (verb)
+                                    @if let Some(found) = run.findings.filter(|n| *n > 0) {
+                                        ": " (found) @if found == 1 { " new finding" } @else { " new findings" }
+                                    }
                                 }
-                                " " (verb)
+                            } @else {
+                                span.what title={ (run.project) "/" (run.item) " " (verb) } {
+                                    a data-inspect href={ "/?item=" (url_encode(&format!("{}/{}", run.project, run.item))) } {
+                                        b { (run.item) }
+                                    }
+                                    " " (verb)
+                                }
                             }
                         }
                     }
@@ -648,6 +762,7 @@ fn outcome(run: &TurnRecord) -> (&'static str, &'static str) {
         (TurnOutcome::Review, _) => ("sent for review", "var(--accent)"),
         (TurnOutcome::Closed, _) => ("finished", "var(--ok)"),
         (TurnOutcome::Hold, _) => ("put on hold", "var(--bad)"),
+        (TurnOutcome::Reported, _) => ("reported", "var(--ok)"),
         (TurnOutcome::Failed, _) => ("run failed", "var(--warn)"),
     }
 }
@@ -680,39 +795,7 @@ fn inspector(row: Option<&QueueRow>, runs: Option<&[TurnRecord]>) -> Markup {
                         div.sub { (r.item.project) @if r.meta.title.is_some() { " · " (r.name()) } }
                         div.acts { (actions(r, true)) }
                     }
-                    @if let Some((id, job)) = r.job {
-                        section.ins-sec {
-                            h3 { "Worker & provider" span.timer { (elapsed(job.started)) " elapsed" } }
-                            dl.kv {
-                                dt { "Worker" } dd { "Worker " (id + 1) }
-                                dt { "Provider" } dd { span.inline-mark { (provider_mark(job.provider)) (job.provider.label()) } }
-                                @if !job.model.is_empty() { dt { "Model" } dd { code { (job.model) } } }
-                                @if !job.effort.is_empty() { dt { "Effort" } dd { (job.effort) } }
-                            }
-                        }
-                        section.ins-sec { h3 { "Now" } (now_line(job)) }
-                        section.ins-sec {
-                            h3 { "Live activity" }
-                            ul.feed {
-                                @for (i, event) in job.events.iter().rev().take(FEED_EVENTS).enumerate() {
-                                    li class=[(i == 0).then_some("cur")] {
-                                        span.ic { (icon(event_icon(event))) }
-                                        span { (event_line(event)) }
-                                    }
-                                }
-                                @if job.events.is_empty() { li { span.ic { (icon("dot")) } span.muted { "Starting agent…" } } }
-                            }
-                        }
-                        @let commands = commands(job);
-                        @if !commands.is_empty() {
-                            section.ins-sec {
-                                h3 { "Terminal" span.muted.small { "commands the agent ran" } }
-                                pre.term {
-                                    @for command in commands { span.p { "$ " } (command) "\n" }
-                                }
-                            }
-                        }
-                    }
+                    @if let Some((id, job)) = r.job { (job_sections(id, job)) }
                     section.ins-sec {
                         h3 { "Status" }
                         dl.kv {
@@ -765,6 +848,166 @@ fn inspector(row: Option<&QueueRow>, runs: Option<&[TurnRecord]>) -> Markup {
     }
 }
 
+/// What worker `id` is doing on `job`, live: who runs it, what it is doing
+/// now, its recent activity and the commands it ran.
+fn job_sections(id: usize, job: &ActiveJob) -> Markup {
+    html! {
+        section.ins-sec {
+            h3 { "Worker & provider" span.timer { (elapsed(job.started)) " elapsed" } }
+            dl.kv {
+                dt { "Worker" } dd { "Worker " (id + 1) }
+                dt { "Provider" } dd { span.inline-mark { (provider_mark(job.provider)) (job.provider.label()) } }
+                @if !job.model.is_empty() { dt { "Model" } dd { code { (job.model) } } }
+                @if !job.effort.is_empty() { dt { "Effort" } dd { (job.effort) } }
+            }
+        }
+        section.ins-sec { h3 { "Now" } (now_line(job)) }
+        section.ins-sec {
+            h3 { "Live activity" }
+            ul.feed {
+                @for (i, event) in job.events.iter().rev().take(FEED_EVENTS).enumerate() {
+                    li class=[(i == 0).then_some("cur")] {
+                        span.ic { (icon(event_icon(event))) }
+                        span { (event_line(event)) }
+                    }
+                }
+                @if job.events.is_empty() { li { span.ic { (icon("dot")) } span.muted { "Starting agent…" } } }
+            }
+        }
+        @let commands = commands(job);
+        @if !commands.is_empty() {
+            section.ins-sec {
+                h3 { "Terminal" span.muted.small { "commands the agent ran" } }
+                pre.term {
+                    @for command in commands { span.p { "$ " } (command) "\n" }
+                }
+            }
+        }
+    }
+}
+
+/// A research run open in the inspector, by its stand-in item: what its
+/// worker is doing, live, or that the run has ended.
+struct ResearchView<'a> {
+    /// The stand-in item, `<project>/.research-<worker>`.
+    item: &'a str,
+    project: &'a str,
+    /// The worker and its job, while the run goes on.
+    job: Option<(usize, &'a ActiveJob)>,
+    /// The project's settings, for its log's path.
+    config: Option<&'a Project>,
+}
+
+impl<'a> ResearchView<'a> {
+    /// The research run `selected` names, if it names one: a worker's run
+    /// going on now, or one that has ended.
+    fn find(
+        selected: &'a str,
+        snapshot: &'a PoolSnapshot,
+        projects: &'a [Project],
+    ) -> Option<Self> {
+        let (project, file) = selected.split_once('/')?;
+        file.strip_prefix(RESEARCH_ITEM)?.strip_prefix('-')?;
+        let job = snapshot.workers.iter().find_map(|w| match &w.activity {
+            Activity::Working(job) if job.research && job.item.to_string() == selected => {
+                Some((w.id, job.as_ref()))
+            }
+            _ => None,
+        });
+        Some(Self {
+            item: selected,
+            project,
+            job,
+            config: projects.iter().find(|p| p.name == project),
+        })
+    }
+}
+
+/// The inspector for a research run: its live activity like an item's,
+/// what it is researching, the time it has left, and where its full log is.
+fn research_inspector(view: &ResearchView, settings: &Settings) -> Markup {
+    let research = &settings.research;
+    let focus = [
+        research.instructions.trim(),
+        research.focus_for(view.project),
+    ]
+    .into_iter()
+    .filter(|f| !f.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
+    let log = view.config.and_then(|p| {
+        let (project, file) = view.item.split_once('/')?;
+        Some(p.log_path(&WorkItem::new(project, file)))
+    });
+    html! {
+        aside #inspector.inspector.open aria-label="Research inspector" {
+            div #ins-live data-live {
+                div.ins-head {
+                    div.t {
+                        h2 { "Research on " (view.project) }
+                        @if view.job.is_some() {
+                            span.badge-st.info { (icon("search")) "Researching" }
+                        } @else {
+                            span.badge-st.idle { (icon("check")) "Ended" }
+                        }
+                        a.close data-inspect="close" href="/" aria-label="Close the inspector" { (icon("x")) }
+                    }
+                    div.sub { "Studying the project, running it and trying it out" }
+                    div.acts {
+                        a.btn href="/suggestions#research" { (icon("bulb")) "Findings" }
+                        a.btn href="/history#state=research" { (icon("history")) "Past runs" }
+                    }
+                }
+                @match view.job {
+                    Some((id, job)) => {
+                        @let limit = (research.time_limit_minutes > 0).then(|| u64::from(research.time_limit_minutes) * 60);
+                        @let ran = job.started.elapsed().map_or(0, |d| d.as_secs());
+                        @if let Some(limit) = limit {
+                            section.ins-sec {
+                                h3 { "Time limit" }
+                                p.small {
+                                    @if ran < limit {
+                                        (duration(limit - ran)) " left of " (research.time_limit_minutes) " minutes. "
+                                    } @else {
+                                        "Past its " (research.time_limit_minutes) " minutes; stopping. "
+                                    }
+                                    span.muted { "A run stopped at its limit reports nothing." }
+                                }
+                            }
+                        }
+                        (job_sections(id, job))
+                    }
+                    None => {
+                        section.ins-sec {
+                            p {
+                                "This research run has ended. What it found is on the "
+                                a href="/suggestions#research" { "Suggestions page" }
+                                ", and the run itself in the "
+                                a href="/history#state=research" { "history" } "."
+                            }
+                        }
+                    }
+                }
+            }
+            section.ins-sec {
+                h3 { "Focus" }
+                @if focus.is_empty() {
+                    p.muted.small { "None: the agent follows its default steps. " a href="/suggestions#research" { "Add a focus" } }
+                } @else {
+                    pre.term { (focus) }
+                }
+            }
+            @if let Some(log) = log {
+                section.ins-sec {
+                    h3 { "Full log" }
+                    p.muted.small { "Everything the agent writes, as it writes it:" }
+                    pre.term { "tail -f " (log.display()) }
+                }
+            }
+        }
+    }
+}
+
 /// A run's line in the inspector: its number, why it ran and how it ended,
 /// and when.
 fn run_row(run: &TurnRecord, now: u64) -> Markup {
@@ -789,6 +1032,7 @@ fn reason_label(reason: TurnReason) -> &'static str {
         TurnReason::First => "First run",
         TurnReason::Retry => "Retry",
         TurnReason::Rework => "Rework",
+        TurnReason::Research => "Research",
     }
 }
 
@@ -934,7 +1178,136 @@ fn activity(tool: &str, detail: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    // Test code asserts rather than propagating; see Rust code review.
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic_in_result_fn)]
+
+    use std::collections::VecDeque;
+
+    use agent_backend::Provider;
+    use worker_pool::WorkerStatus;
+
     use super::*;
+
+    fn researching(id: usize, project: &str) -> PoolSnapshot {
+        let job = ActiveJob {
+            item: WorkItem::new(project, format!("{RESEARCH_ITEM}-{}", id + 1)),
+            research: true,
+            provider: Provider::Anthropic,
+            model: "claude-x".into(),
+            effort: String::new(),
+            started: SystemTime::now(),
+            events: VecDeque::from([
+                AgentEvent::Text("Starting the dev server.".into()),
+                AgentEvent::ToolUse {
+                    id: None,
+                    name: "Bash".into(),
+                    detail: "pnpm dev".into(),
+                },
+            ]),
+            last_event: SystemTime::now(),
+            status: None,
+            background: Vec::new(),
+            background_since: None,
+        };
+        PoolSnapshot {
+            running: true,
+            intake: true,
+            target_workers: id + 1,
+            workers: vec![WorkerStatus {
+                id,
+                activity: Activity::Working(Box::new(job)),
+            }],
+            last_error: None,
+            usage: Vec::new(),
+            limited: None,
+            overridden: Vec::new(),
+            suspended: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn research_runs_are_listed_in_progress_with_the_items() {
+        let snapshot = researching(1, "demo");
+        let runs = research_runs(&snapshot);
+        assert_eq!(runs.len(), 1);
+        let settings = Settings::default();
+
+        let queue = queue_section(&settings, &[], &runs, None).into_string();
+        let at = queue.find(r#"id="grp-inprogress""#).unwrap();
+        let next = queue[at..].find(r#"id="grp-inreview""#).unwrap() + at;
+        let in_progress = &queue[at..next];
+        assert!(in_progress.contains("(1)"), "{in_progress}");
+        assert!(in_progress.contains("Research on demo"), "{in_progress}");
+        assert!(in_progress.contains("Worker 2"), "{in_progress}");
+        assert!(in_progress.contains("Running a command"), "{in_progress}");
+        assert!(
+            in_progress.contains(r#"href="/?item=demo%2F.research-2""#),
+            "{in_progress}"
+        );
+        // The project filter covers it, like an item's row.
+        assert!(
+            in_progress.contains("qrow research p-demo"),
+            "{in_progress}"
+        );
+        assert!(queue.contains(r#"id="pf-demo""#), "{queue}");
+        assert!(!in_progress.contains("Nothing here"), "{in_progress}");
+        // Open in the inspector, it is marked.
+        let open = queue_section(&settings, &[], &runs, Some("demo/.research-2")).into_string();
+        assert!(open.contains("qrow research p-demo sel"), "{open}");
+
+        // The heading counts it as running.
+        let status = status_section(&snapshot, &settings, false, &[], runs.len()).into_string();
+        assert!(status.contains("1 running"), "{status}");
+    }
+
+    #[test]
+    fn a_research_run_opens_live_in_the_inspector() {
+        let snapshot = researching(1, "demo");
+        let projects = [Project::new("demo", "/spec/demo", "/dev/demo")];
+        let mut settings = Settings::default();
+        settings.research.time_limit_minutes = 20;
+        settings.research.instructions = "Look at the login page.".into();
+        settings
+            .research
+            .focus
+            .insert("demo".into(), "Try saving.".into());
+
+        let view = ResearchView::find("demo/.research-2", &snapshot, &projects).unwrap();
+        let page = research_inspector(&view, &settings).into_string();
+
+        assert!(page.contains("Research on demo"), "{page}");
+        assert!(page.contains("Researching"), "{page}");
+        assert!(page.contains("left of 20 minutes"), "{page}");
+        assert!(page.contains("Starting the dev server."), "{page}");
+        assert!(page.contains("pnpm dev"), "{page}");
+        assert!(page.contains("claude-x"), "{page}");
+        assert!(
+            page.contains("Look at the login page.\n\nTry saving."),
+            "{page}"
+        );
+        assert!(
+            page.contains("tail -f /dev/demo-worktrees/.research-2.log"),
+            "{page}"
+        );
+
+        // Once the worker has moved on, the run shows as ended.
+        let ended = ResearchView::find("demo/.research-1", &snapshot, &projects).unwrap();
+        let page = research_inspector(&ended, &settings).into_string();
+        assert!(page.contains("This research run has ended."), "{page}");
+        assert!(!page.contains("Live activity"), "{page}");
+        // Only research stand-ins open this way.
+        for other in [
+            "demo/a.txt",
+            "demo/.researcher-1",
+            "demo/.research",
+            "nonsense",
+        ] {
+            assert!(
+                ResearchView::find(other, &snapshot, &projects).is_none(),
+                "{other}"
+            );
+        }
+    }
 
     #[test]
     fn common_commands_get_plain_names() {
