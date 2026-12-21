@@ -198,7 +198,7 @@ impl Supervisor {
         Ok(item)
     }
 
-    /// Tops up each project's open items with issues from its issue source:
+    /// Tops up each active project's open items with issues from its issue source:
     /// as many as it takes to have the source's `limit` imported issues
     /// waiting, chosen in its order and added as `issue-<number>.txt`. An
     /// issue already in the queue in any state is not brought in again.
@@ -207,7 +207,7 @@ impl Supervisor {
         let mut added = Vec::new();
         let mut errors = Vec::new();
         for project in self.config().projects {
-            let Some(source) = &project.issues else {
+            let Some(source) = project.issues.as_ref().filter(|_| project.active) else {
                 continue;
             };
             match self.import_project_issues(&project.name, source).await {

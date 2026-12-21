@@ -96,7 +96,7 @@ fn queue_row<'a>(
     let meta = app.pool().meta(state, item).unwrap_or_default();
     let max_turns = settings.max_turns.max(1);
     let used = format!("{} of {max_turns} turns used", meta.turns);
-    let known = settings.projects.iter().any(|p| p.name == item.project);
+    let project = settings.projects.iter().find(|p| p.name == item.project);
     let (status, tone, rank, attn, badge) = match state {
         ItemState::Open => match &meta.last_error {
             Some(error) => (
@@ -106,12 +106,19 @@ fn queue_row<'a>(
                 true,
                 ("Retrying", "warn", "retry"),
             ),
-            None if !known => (
+            None if project.is_none() => (
                 format!("no project “{}” configured", item.project),
                 "muted",
                 1,
                 true,
                 ("No project", "warn", "alert"),
+            ),
+            None if project.is_some_and(|p| !p.active) => (
+                format!("waiting: project “{}” is inactive", item.project),
+                "muted",
+                3,
+                false,
+                ("Inactive", "idle", "pause"),
             ),
             None => (
                 "open".to_string(),
@@ -294,6 +301,8 @@ fn status_section(
             "bad",
             "Waiting: plan usage reached the stop level.".to_string(),
         ))
+    } else if !settings.projects.iter().any(|p| p.active) {
+        Some(("bad", "Waiting: no project is active.".to_string()))
     } else if !snapshot.intake {
         Some((
             "muted",
@@ -366,6 +375,24 @@ fn status_section(
                         form.inline method="post" action="/stop" { button.danger { (icon("stop")) "Stop" } }
                     } @else {
                         form.inline method="post" action="/start" { button.primary { (icon("play")) "Start" } }
+                    }
+                }
+            }
+            @if !settings.projects.is_empty() {
+                div.projects-line {
+                    span.ctl-label { "Projects" }
+                    @for project in &settings.projects {
+                        form.inline method="post" action="/settings/projects/active" {
+                            input type="hidden" name="name" value=(project.name);
+                            input type="hidden" name="on" value=(!project.active);
+                            button.pchip.sm aria-pressed=(project.active)
+                                style={ "--hue: hsl(" (project_hue(&project.name)) " 65% 55%)" }
+                                title={ @if project.active { "Workers are working on " (project.name) ". Click to make it inactive." }
+                                        @else { (project.name) " is inactive. Click to make it active." } } {
+                                i.sw {} (project.name)
+                                @if !project.active { span.muted { "inactive" } }
+                            }
+                        }
                     }
                 }
             }

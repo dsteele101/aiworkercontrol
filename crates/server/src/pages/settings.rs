@@ -504,7 +504,18 @@ pub(crate) fn settings(
                                 h3 {
                                     i {}
                                     (project.name)
-                                    form.inline method="post" action="/settings/projects/delete" style="margin-left:auto" {
+                                    @if !project.active { span.pill.idle { "Inactive" } }
+                                    form.inline method="post" action="/settings/projects/active" style="margin-left:auto" {
+                                        input type="hidden" name="name" value=(project.name);
+                                        input type="hidden" name="on" value=(!project.active);
+                                        input type="hidden" name="back" value="projects";
+                                        @if project.active {
+                                            button title="Workers leave this project's items where they are" { "Make inactive" }
+                                        } @else {
+                                            button { "Make active" }
+                                        }
+                                    }
+                                    form.inline method="post" action="/settings/projects/delete" {
                                         input type="hidden" name="name" value=(project.name);
                                         button { "Remove" }
                                     }

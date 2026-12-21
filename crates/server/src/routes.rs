@@ -94,6 +94,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/settings/provider/enabled", post(set_provider_enabled))
         .route("/settings/projects", post(add_project))
         .route("/settings/projects/delete", post(delete_project))
+        .route("/settings/projects/active", post(set_project_active))
         .route("/login", post(start_login))
         .route("/login/input", post(login_input))
 }
@@ -1498,6 +1499,12 @@ async fn add_project(State(app): State<AppState>, Form(f): Form<ProjectForm>) ->
                 project.repo.display()
             ));
         }
+        // Editing a project leaves it as active or inactive as it was.
+        project.active = s
+            .projects
+            .iter()
+            .find(|p| p.name == project.name)
+            .is_none_or(|p| p.active);
         s.projects.retain(|p| p.name != project.name);
         s.projects.push(project);
         s.projects.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1524,6 +1531,39 @@ async fn delete_project(State(app): State<AppState>, Form(f): Form<NameForm>) ->
         }),
     );
     Redirect::to("/settings")
+}
+
+#[derive(Deserialize)]
+struct ProjectActiveForm {
+    name: String,
+    on: bool,
+    #[serde(default)]
+    back: Option<String>,
+}
+
+/// Makes a project active, so workers work on it, or inactive, so they leave
+/// its items where they are.
+async fn set_project_active(
+    State(app): State<AppState>,
+    Form(f): Form<ProjectActiveForm>,
+) -> Redirect {
+    let saved = app.update_settings(|s| {
+        let project = s
+            .projects
+            .iter_mut()
+            .find(|p| p.name == f.name)
+            .ok_or(format!("No project named {}.", f.name))?;
+        project.active = f.on;
+        Ok(())
+    });
+    if saved.is_ok() && !f.on {
+        app.notify(format!(
+            "{} is inactive: workers leave its items where they are.",
+            f.name
+        ));
+    }
+    report(&app, saved);
+    back(f.back.as_deref())
 }
 
 #[derive(Deserialize)]
@@ -1568,6 +1608,7 @@ fn report(app: &AppState, result: Result<(), String>) {
 fn back(to: Option<&str>) -> Redirect {
     match to {
         Some("settings") => Redirect::to("/settings"),
+        Some("projects") => Redirect::to("/settings#s-projects"),
         Some("suggestions") => Redirect::to("/suggestions"),
         _ => Redirect::to("/"),
     }

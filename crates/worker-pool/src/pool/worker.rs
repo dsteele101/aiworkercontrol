@@ -94,17 +94,22 @@ impl Shared {
         }
     }
 
-    /// Claims the next item to run: first an in-review item whose feedback
-    /// waits for a worker, then, while intake is on and fewer than
-    /// [`PoolConfig::max_held`] items are on hold, an open item.
+    /// Claims the next item of an active project to run: first an in-review
+    /// item whose feedback waits for a worker, then, while intake is on and
+    /// fewer than [`PoolConfig::max_held`] items are on hold, an open item.
     fn claim(&self) -> Result<Option<Claim>, PoolError> {
         let config = self.config.borrow().clone();
         let Some(general) = self.pick(&config, None) else {
             return Ok(None);
         };
         let projects = config.projects.clone();
-        let project_of =
-            |item: &WorkItem| projects.iter().find(|p| p.name == item.project).cloned();
+        // Items of an inactive project are left where they are.
+        let project_of = |item: &WorkItem| {
+            projects
+                .iter()
+                .find(|p| p.active && p.name == item.project)
+                .cloned()
+        };
         for item in self.queue.list(ItemState::InReview)? {
             let Some(project) = project_of(&item) else {
                 continue;

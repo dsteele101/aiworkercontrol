@@ -55,7 +55,8 @@ pub struct PoolConfig {
     pub workers: usize,
     /// The AI system that carries out items.
     pub provider: ProviderConfig,
-    /// The known projects. Items of any other project are left in `open`.
+    /// The known projects. Items of an inactive project, or of any other
+    /// project, are left where they are.
     pub projects: Vec<Project>,
     /// Where to find the agent CLIs; `PATH` when `None`.
     pub cli_dir: Option<PathBuf>,

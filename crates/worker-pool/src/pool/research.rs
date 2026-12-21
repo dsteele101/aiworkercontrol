@@ -403,7 +403,7 @@ impl Shared {
     }
 
     /// Whether worker `id` researches, and if so what it should do now: run
-    /// on the next project in turn that has room for more findings, with the
+    /// on the next active project in turn that has room for more findings, with the
     /// provider the limits and balancing pick, or wait.
     pub(super) fn research_slot(&self, id: usize) -> Slot {
         let config = self.config.borrow().clone();
@@ -422,11 +422,12 @@ impl Shared {
             .projects
             .iter()
             .filter(|p| {
-                config
-                    .research
-                    .project
-                    .as_ref()
-                    .is_none_or(|n| *n == p.name)
+                p.active
+                    && config
+                        .research
+                        .project
+                        .as_ref()
+                        .is_none_or(|n| *n == p.name)
             })
             .collect();
         let max_pending = config.research.max_pending.max(1);
