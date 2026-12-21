@@ -16,7 +16,7 @@ use worker_pool::{
     ProviderLimits, PullRequests, ReviewChange, Scheme,
 };
 
-use crate::{AppState, Level, login, pages};
+use crate::{AppState, Level, pages};
 
 /// The most workers the UI allows.
 pub(crate) const MAX_WORKERS: usize = 32;
@@ -132,13 +132,14 @@ async fn settings_page(State(app): State<AppState>) -> Html<String> {
     let notice = app.take_notice();
     let settings = app.settings();
     let cli_dir = settings.cli_dir.as_deref();
+    let logins = app.logins();
     let (claude, codex, antigravity, vibe, freebuff, kilo) = tokio::join!(
-        login::status(Cli::Claude, cli_dir),
-        login::status(Cli::Codex, cli_dir),
-        login::status(Cli::Antigravity, cli_dir),
-        login::status(Cli::Vibe, cli_dir),
-        login::status(Cli::Freebuff, cli_dir),
-        login::status(Cli::Kilo, cli_dir),
+        logins.status(Cli::Claude, cli_dir),
+        logins.status(Cli::Codex, cli_dir),
+        logins.status(Cli::Antigravity, cli_dir),
+        logins.status(Cli::Vibe, cli_dir),
+        logins.status(Cli::Freebuff, cli_dir),
+        logins.status(Cli::Kilo, cli_dir),
     );
     let status = |cli| match cli {
         Cli::Claude => claude,
