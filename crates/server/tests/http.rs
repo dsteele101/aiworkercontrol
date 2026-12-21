@@ -170,6 +170,42 @@ async fn importing_an_issue_reports_why_it_cannot() {
 }
 
 #[tokio::test]
+async fn a_new_task_is_written_to_open_work() {
+    let app = app();
+    let (_, body) = app.get("/work").await;
+    assert!(body.contains(r#"action="/work/new""#), "{body}");
+    fs::create_dir_all(app.dir.path().join("spec/demo")).unwrap();
+    fs::create_dir_all(app.dir.path().join("repo/.git")).unwrap();
+    app.post(
+        "/settings/projects",
+        "name=demo&spec_dir=spec/demo&repo=repo",
+    )
+    .await;
+
+    let form = "project=demo&name=fix-it&description=Fix+the+bug";
+    assert_eq!(app.post("/work/new", form).await, StatusCode::SEE_OTHER);
+    let file = app.dir.path().join("work/open/demo/fix-it.md");
+    assert_eq!(fs::read_to_string(file).unwrap(), "Fix the bug\n");
+    let (_, page) = app.get("/work").await;
+    assert!(page.contains("Created demo/fix-it.md"), "{page}");
+
+    app.post("/work/new", form).await;
+    let (_, page) = app.get("/work").await;
+    assert!(page.contains("already exists"), "{page}");
+
+    app.post("/work/new", "project=demo&name=..%2Fx&description=y")
+        .await;
+    let (_, page) = app.get("/work").await;
+    assert!(page.contains("plain file name"), "{page}");
+    assert!(!app.dir.path().join("work/open/x.md").exists());
+
+    app.post("/work/new", "project=nope&name=a&description=y")
+        .await;
+    let (_, page) = app.get("/work").await;
+    assert!(page.contains("no project named nope"), "{page}");
+}
+
+#[tokio::test]
 async fn live_refresh_leaves_notices_for_the_next_page() {
     let app = app();
     app.post("/settings/active", "provider=anthropic").await;

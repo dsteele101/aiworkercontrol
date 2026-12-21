@@ -16,6 +16,14 @@ pub enum QueueError {
         #[source]
         source: std::io::Error,
     },
+    /// An item with this name is already in the queue, in some state.
+    #[error("{item} already exists ({state})")]
+    Exists {
+        /// The item that already has the name.
+        item: String,
+        /// The directory name of the state it is in.
+        state: &'static str,
+    },
 }
 
 impl QueueError {

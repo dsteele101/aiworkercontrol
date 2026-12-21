@@ -131,6 +131,24 @@ impl Queue {
             .map_err(QueueError::io("write", path))
     }
 
+    /// Creates `item` as open work with `body`, unless an item of the same
+    /// project and name (ignoring the extension) is already in any state.
+    pub fn create_open(&self, item: &WorkItem, body: &str) -> Result<(), QueueError> {
+        for state in State::ALL {
+            if let Some(found) = self
+                .list(state)?
+                .into_iter()
+                .find(|i| i.project == item.project && i.stem() == item.stem())
+            {
+                return Err(QueueError::Exists {
+                    item: found.to_string(),
+                    state: state.dir_name(),
+                });
+            }
+        }
+        self.add(State::Open, item, body)
+    }
+
     /// Claims the first open item for which `skip` returns false, moving it to
     /// `inprogress`. Returns `None` when there is nothing left to claim.
     ///
@@ -299,6 +317,24 @@ mod tests {
         }
         let queue = Queue::new(dir.path());
         (dir, queue)
+    }
+
+    #[test]
+    fn create_open_refuses_a_name_used_in_any_state() {
+        let (_dir, queue) = queue_with(&["closed/phase/done.txt", "hold/phase/held.md"]);
+        let fresh = WorkItem::new("phase", "fresh.md");
+        queue.create_open(&fresh, "do it").unwrap();
+        assert_eq!(queue.read(State::Open, &fresh).unwrap(), "do it");
+        for file in ["fresh.md", "done.md", "held.md"] {
+            let err = queue
+                .create_open(&WorkItem::new("phase", file), "x")
+                .unwrap_err();
+            assert!(matches!(err, QueueError::Exists { .. }), "{file}: {err}");
+        }
+        // The same name in another project is fine.
+        queue
+            .create_open(&WorkItem::new("other", "fresh.md"), "x")
+            .unwrap();
     }
 
     #[test]

@@ -10,9 +10,28 @@ use crate::Notice;
 pub(crate) fn work(notice: Option<Notice>, projects: &[String]) -> Markup {
     let body = html! {
         div.pagehead {
-            div { h1 { "Work" } div.sub { "Bring issues and pull requests into the queue" } }
+            div { h1 { "Work" } div.sub { "Add tasks, issues and pull requests to the queue" } }
         }
         div.wsec {
+            section.panel {
+                h2 { (icon("import")) "New task" }
+                p.muted.small {
+                    "Writes the description to the project's open work as a new item, for a worker to pick up."
+                }
+                form method="post" action="/work/new" {
+                    select name="project" required aria-label="Project" {
+                        @for name in projects { option value=(name) { (name) } }
+                    }
+                    input type="text" name="name" required
+                        placeholder="task-name (saved as task-name.md)"
+                        aria-label="Task name";
+                    textarea name="description" required rows="6"
+                        style="flex-basis:100%"
+                        placeholder="Describe the task"
+                        aria-label="Task description" {}
+                    button.primary { "Create" }
+                }
+            }
             section.panel {
                 h2 { (icon("import")) "Import an issue" }
                 p.muted.small {
