@@ -13,6 +13,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 
+mod shutdown;
+
 const DEFAULT_PORT: u16 = 8787;
 /// How often the pull requests of items in review are checked.
 const REVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(180);
@@ -49,7 +51,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(refresh_usage(state.clone()));
     tokio::spawn(import_issues(state.clone()));
     axum::serve(listener, server::router(state))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(stop_requested())
         .await?;
     // Returning drops the runtime and with it every worker's run, which
     // stops each agent's whole process group. Items left in progress go back
@@ -57,23 +59,10 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Resolves on Ctrl-C or SIGTERM, so the server exits normally and its
-/// agents are stopped rather than left running unsupervised.
-async fn shutdown_signal() {
-    let ctrl_c = tokio::signal::ctrl_c();
-    let term = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut term) => {
-                term.recv().await;
-            }
-            // Without a SIGTERM handler, Ctrl-C still works.
-            Err(_) => std::future::pending::<()>().await,
-        }
-    };
-    tokio::select! {
-        _ = ctrl_c => {}
-        () = term => {}
-    }
+/// Resolves when the user stops the app with Ctrl-C or SIGTERM, so it exits
+/// normally and its agents are stopped rather than left running unsupervised.
+async fn stop_requested() {
+    shutdown::requested().await;
     println!("shutting down: stopping agents");
 }
 
