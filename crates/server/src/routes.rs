@@ -999,13 +999,17 @@ struct MaxTurnsForm {
 
 async fn set_max_turns(State(app): State<AppState>, Form(f): Form<MaxTurnsForm>) -> Redirect {
     let max_turns = f.max_turns.clamp(1, MAX_TURNS);
-    report(
-        &app,
-        app.update_settings(|s| {
-            s.max_turns = max_turns;
-            Ok(())
-        }),
-    );
+    let saved = app.update_settings(|s| {
+        s.max_turns = max_turns;
+        Ok(())
+    });
+    if saved.is_ok() && max_turns != f.max_turns {
+        app.notify_at(
+            Level::Warning,
+            format!("Max turns must be 1–{MAX_TURNS}; saved {max_turns}."),
+        );
+    }
+    report(&app, saved);
     Redirect::to("/settings")
 }
 
@@ -1021,9 +1025,16 @@ async fn set_max_held(State(app): State<AppState>, Form(f): Form<MaxHeldForm>) -
         Ok(())
     });
     if saved.is_ok() {
-        app.notify(format!(
-            "Workers stop taking new items while {max_held} or more are on hold."
-        ));
+        if max_held == f.max_held {
+            app.notify(format!(
+                "Workers stop taking new items while {max_held} or more are on hold."
+            ));
+        } else {
+            app.notify_at(
+                Level::Warning,
+                format!("Most items on hold must be 1–{MAX_HELD}; saved {max_held}."),
+            );
+        }
     }
     report(&app, saved);
     Redirect::to("/settings")
