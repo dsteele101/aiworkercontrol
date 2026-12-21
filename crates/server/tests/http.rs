@@ -941,6 +941,16 @@ async fn max_turns_is_saved_and_clamped() {
     assert_eq!(app.state.pool().config().max_turns, 5);
     app.post("/settings/max-turns", "max_turns=0").await;
     assert_eq!(app.saved().max_turns, 1);
+    let (_, page) = app.get("/settings").await;
+    assert!(page.contains(r#"<div class="toast warning""#), "{page}");
+    assert!(page.contains("Max turns must be 1–50; saved 1."), "{page}");
+    app.post("/settings/max-turns", "max_turns=999").await;
+    assert_eq!(app.saved().max_turns, 50);
+    let (_, page) = app.get("/settings").await;
+    assert!(page.contains("Max turns must be 1–50; saved 50."), "{page}");
+    app.post("/settings/max-turns", "max_turns=50").await;
+    let (_, page) = app.get("/settings").await;
+    assert!(!page.contains("Max turns must be"), "{page}");
 }
 
 #[tokio::test]
@@ -954,6 +964,23 @@ async fn max_held_is_saved_and_clamped() {
     assert_eq!(app.state.pool().config().max_held, 4);
     app.post("/settings/max-held", "max_held=0").await;
     assert_eq!(app.saved().max_held, 1);
+    let (_, page) = app.get("/settings").await;
+    assert!(page.contains(r#"<div class="toast warning""#), "{page}");
+    assert!(
+        page.contains("Most items on hold must be 1–1000; saved 1."),
+        "{page}"
+    );
+    app.post("/settings/max-held", "max_held=5000").await;
+    assert_eq!(app.saved().max_held, 1000);
+    let (_, page) = app.get("/settings").await;
+    assert!(
+        page.contains("Most items on hold must be 1–1000; saved 1000."),
+        "{page}"
+    );
+    app.post("/settings/max-held", "max_held=1000").await;
+    let (_, page) = app.get("/settings").await;
+    assert!(page.contains("1000 or more are on hold"), "{page}");
+    assert!(!page.contains("Most items on hold must be"), "{page}");
 }
 
 #[tokio::test]
