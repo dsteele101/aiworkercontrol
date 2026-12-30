@@ -14,7 +14,7 @@ use super::worker::PR_LINE;
 use super::{PoolConfig, Shared, unix_now};
 use crate::agent::Halt;
 use crate::commands::{self, Tracker, TurnRef};
-use crate::history::REASSESSMENT_LIMIT;
+use crate::history::{REASSESSMENT_LIMIT, feedback_kinds};
 use crate::{PoolError, Project, PullRequests, agent, git, github, prompt};
 
 /// Which kind of run an item gets.
@@ -116,14 +116,32 @@ async fn push_rework(
     Ok(true)
 }
 
-/// How much of an agent's closing message goes in the error when it commits
-/// nothing.
+/// How much of an agent's closing message goes in the error or hold reason
+/// when it commits nothing.
 const NO_COMMITS_SAID: usize = 400;
+
+/// The agent's closing message as the end of a reason: its start, on one
+/// line. Empty if it said nothing.
+fn agent_said(outcome: &agent::Outcome) -> String {
+    let words: Vec<_> = outcome
+        .summary()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect();
+    if words.is_empty() {
+        return String::new();
+    }
+    format!(
+        ": the agent said: {}",
+        cut(&words.join(" "), NO_COMMITS_SAID)
+    )
+}
 
 /// Whether the run may end without adding a commit. A rework may: the
 /// feedback can be wrong, already addressed, or beyond the branch (a CI
 /// outage), and the agent then rightly changes nothing. It must say so in a
 /// summary, though; silence is indistinguishable from work left uncommitted.
+/// Nor may it leave edits uncommitted, whatever the summary says of them.
 fn may_leave_unchanged(kind: &Kind, outcome: &agent::Outcome) -> bool {
     matches!(kind, Kind::Rework { .. }) && outcome.summary().is_some_and(|s| !s.trim().is_empty())
 }
@@ -181,6 +199,11 @@ impl Shared {
                 // item was cut. A merge that cannot be made does not stop the
                 // rework: it is no worse off than before.
                 let mut since = pushed_head.clone();
+                // A base merge left by an earlier rework that changed nothing
+                // is not this run's work.
+                if git::only_base_merges(&worktree, &since, &project.base_ref).await? {
+                    since = git::head(&worktree).await?;
+                }
                 match git::merge_base(&worktree, &project.base_ref).await {
                     Ok(git::BaseMerge::Merged) => since = git::head(&worktree).await?,
                     Ok(git::BaseMerge::UpToDate) => {}
@@ -242,7 +265,7 @@ impl Shared {
         let own_remote = project.pr.as_ref().map(|pr| pr.push_remote.as_str());
         let added = git::own_commits(&worktree, &since, own_remote).await?;
         let unchanged = added.is_empty();
-        if unchanged && !may_leave_unchanged(kind, &outcome) {
+        if unchanged && (!may_leave_unchanged(kind, &outcome) || git::has_edits(&worktree).await?) {
             // Say what happened, in the error that lands in the hold reason
             // and the history: the agent often declines on purpose, and its
             // own closing words are the only record of why.
@@ -254,18 +277,7 @@ impl Shared {
                 }
                 Err(_) => {}
             }
-            if let Some(said) = outcome
-                .summary()
-                .map(|s| {
-                    cut(
-                        &s.split_whitespace().collect::<Vec<_>>().join(" "),
-                        NO_COMMITS_SAID,
-                    )
-                })
-                .filter(|s| !s.is_empty())
-            {
-                let _ = write!(why, ": the agent said: {said}");
-            }
+            why.push_str(&agent_said(&outcome));
             return Err(PoolError::NoCommits(why));
         }
         if !unchanged {
@@ -334,6 +346,23 @@ impl Shared {
             report.push_str(&tail(&commits));
             return Ok(Finish::Close { report });
         };
+        // A reviewer waits for changes the agent did not make. Back in review
+        // the item would look finished, and running it again would likely end
+        // the same way: a person has to look.
+        if let Kind::Rework {
+            pr_url, feedback, ..
+        } = kind
+            && unchanged
+            && feedback_kinds(feedback).iter().any(|k| k == "review")
+        {
+            let _ = writeln!(report, "{PR_LINE}{pr_url}");
+            report.push_str(&tail(&commits));
+            let reason = format!(
+                "a rework changed nothing, but the requested changes still stand{}",
+                agent_said(&outcome)
+            );
+            return Ok(Finish::Hold { report, reason });
+        }
         let mut commits = commits;
         let published = match kind {
             Kind::New => {
@@ -366,7 +395,12 @@ impl Shared {
             Ok((pr_url, pr_title)) => {
                 let _ = writeln!(report, "{PR_LINE}{pr_url}");
                 report.push_str(&tail(&commits));
-                let head = git::head(&worktree).await?;
+                // Nothing was pushed for an unchanged rework, though its
+                // worktree may be ahead by a merge of the base.
+                let head = match kind {
+                    Kind::Rework { pushed_head, .. } if unchanged => pushed_head.clone(),
+                    _ => git::head(&worktree).await?,
+                };
                 Finish::Review {
                     report,
                     pr_url,

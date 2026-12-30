@@ -105,6 +105,10 @@ case "$prompt" in
     case "$prompt" in *ALREADY-ADDRESSED*)
       echo '{"type":"result","is_error":false,"result":"Nothing left to change"}'
       exit 0 ;;
+    *LEAVE-UNCOMMITTED*)
+      echo unfinished >> fixed.txt
+      echo '{"type":"result","is_error":false,"result":"All fixes are committed"}'
+      exit 0 ;;
     esac
     if [ -f "$(dirname "$0")/during-rework.sh" ]; then sh "$(dirname "$0")/during-rework.sh" >&2; fi
     echo reviewed >> fixed.txt
@@ -1948,12 +1952,17 @@ async fn comments_that_need_no_change_send_the_item_back_to_review() {
     assert_eq!(meta.pushed_head.as_deref(), Some(head.as_str()));
     assert_eq!(meta.needs_rework, None);
     assert_eq!(meta.last_error, None);
-    // The answered head keeps the same comments from queueing another turn.
-    assert_eq!(pool.check_review(&item).await.unwrap(), None);
+    // The answered head keeps the same comments from queueing another turn,
+    // but a check by hand says that they still stand.
+    assert_eq!(
+        pool.check_review(&item).await.unwrap(),
+        Some(ReviewChange::AlreadyAnswered)
+    );
+    assert_eq!(pool.meta(State::InReview, &item).unwrap(), meta);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn requested_changes_that_need_no_change_send_the_item_back_to_review() {
+async fn requested_changes_a_rework_leaves_standing_hold_the_item() {
     let mut fx = fixture(&[("good.txt", "Fix it")], 1);
     with_pull_requests(&mut fx);
     let (pool, item, head) = reviewed_item(&fx).await;
@@ -1974,21 +1983,106 @@ async fn requested_changes_that_need_no_change_send_the_item_back_to_review() {
     pool.start();
     let queue = pool.queue().clone();
     wait_for(&pool, |s| {
-        idle(s)
-            && queue.list(State::InReview).unwrap().len() == 1
-            && pool.meta(State::InReview, &item).unwrap().turns == 2
+        idle(s) && queue.list(State::Hold).unwrap().len() == 1
     })
     .await;
     pool.stop();
 
-    let meta = pool.meta(State::InReview, &item).unwrap();
+    let meta = pool.meta(State::Hold, &item).unwrap();
+    let reason = meta.hold_reason.unwrap();
+    assert!(reason.contains("requested changes still stand"), "{reason}");
+    assert!(
+        reason.contains("the agent said: Nothing left to change"),
+        "{reason}"
+    );
     assert_eq!(meta.pushed_head.as_deref(), Some(head.as_str()));
-    assert_eq!(meta.needs_rework, None);
-    assert_eq!(meta.last_error, None);
     // The agent's explanation is kept with the item.
-    let report = fs::read_to_string(fx.root.join("work/inreview/demo/good.result.md")).unwrap();
+    let report = fs::read_to_string(fx.root.join("work/hold/demo/good.result.md")).unwrap();
     assert!(report.contains("Nothing left to change"), "{report}");
-    assert_eq!(pool.check_review(&item).await.unwrap(), None);
+
+    // Returned to the agents, it is reworked for the same request.
+    pool.resume(&item).await.unwrap();
+    let meta = pool.meta(State::InReview, &item).unwrap();
+    assert!(meta.needs_rework.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_that_leaves_its_edits_uncommitted_fails() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    with_pull_requests(&mut fx);
+    let (pool, item, head) = reviewed_item(&fx).await;
+    comment_on(&fx, &head, "LEAVE-UNCOMMITTED");
+
+    pool.check_review(&item).await.unwrap();
+    pool.start();
+    let queue = pool.queue().clone();
+    wait_for(&pool, |s| {
+        idle(s) && queue.list(State::Hold).unwrap().len() == 1
+    })
+    .await;
+    pool.stop();
+
+    let meta = pool.meta(State::Hold, &item).unwrap();
+    let error = meta.last_error.unwrap();
+    assert!(
+        error.contains("1 uncommitted paths left in the worktree"),
+        "{error}"
+    );
+    assert!(meta.needs_rework.is_some(), "the feedback is kept");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_base_merge_no_rework_added_to_is_neither_recorded_nor_pushed() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    let bare = with_pull_requests(&mut fx);
+    with_committer(&fx);
+    let (pool, item, head) = reviewed_item(&fx).await;
+    let repo = fx.root.join("repo");
+    sh(
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", "feat: main moves"],
+    );
+    comment_on(&fx, &head, "ALREADY-ADDRESSED");
+    pool.check_review(&item).await.unwrap();
+
+    // The first rework merges the base; the second finds that merge there.
+    for turns in [2, 3] {
+        pool.start();
+        let queue = pool.queue().clone();
+        wait_for(&pool, |s| {
+            idle(s)
+                && queue.list(State::InReview).unwrap().len() == 1
+                && pool.meta(State::InReview, &item).unwrap().turns == turns
+        })
+        .await;
+        pool.stop();
+        let worktree = fx.root.join("repo-worktrees/good");
+        assert_eq!(
+            git_out(&worktree, &["log", "-1", "--format=%s"]),
+            "chore: merge main"
+        );
+        let meta = pool.meta(State::InReview, &item).unwrap();
+        assert_eq!(meta.pushed_head.as_deref(), Some(head.as_str()));
+        assert_eq!(git_out(&bare, &["rev-parse", "ai/good"]), head);
+        pool.rework_again(&item).await.unwrap();
+    }
+}
+
+/// Leaves an inline comment saying `body` on `head`, with no review.
+fn comment_on(fx: &Fixture, head: &str, body: &str) {
+    let bin = fx.root.join("bin");
+    fs::write(
+        bin.join("gh.view.json"),
+        format!(r#"{{"state":"OPEN","headRefOid":"{head}","reviews":[]}}"#),
+    )
+    .unwrap();
+    fs::write(
+        bin.join("gh.comments.json"),
+        format!(
+            r#"[{{"commit_id":"{head}","path":"fixed.txt","line":1,"body":"{body}","user":{{"login":"bot"}}}}]"#
+        ),
+    )
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2028,8 +2122,13 @@ async fn reworking_again_acts_on_feedback_a_rework_left_standing() {
     assert_eq!(meta.pushed_head.as_deref(), Some(head.as_str()));
     assert_eq!(meta.needs_rework, None);
     assert_eq!(meta.last_error, None);
-    // The answered head keeps the same comments from queueing another turn.
-    assert_eq!(pool.check_review(&item).await.unwrap(), None);
+    // The answered head keeps the same comments from queueing another turn,
+    // but a check by hand says that they still stand.
+    assert_eq!(
+        pool.check_review(&item).await.unwrap(),
+        Some(ReviewChange::AlreadyAnswered)
+    );
+    assert_eq!(pool.meta(State::InReview, &item).unwrap(), meta);
 
     // Reworking again is the way past it.
     assert_eq!(
@@ -3192,7 +3291,10 @@ async fn a_request_for_changes_that_landed_during_a_rework_is_not_lost() {
     pool.stop();
 
     // The same request, already answered, queues nothing.
-    assert_eq!(pool.check_review(&item).await.unwrap(), None);
+    assert_eq!(
+        pool.check_review(&item).await.unwrap(),
+        Some(ReviewChange::AlreadyAnswered)
+    );
 
     // A newer request on an earlier commit came in during the rework.
     view(&request("2026-01-01T11:00:00Z", "0000"));

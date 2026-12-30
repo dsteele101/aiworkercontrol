@@ -514,6 +514,10 @@ fn review_message(
         Some(ReviewChange::ChangesRequested) => {
             format!("Feedback found on {item}; it waits for a worker to rework it.")
         }
+        Some(ReviewChange::AlreadyAnswered) => format!(
+            "The feedback on {item} still stands: its last rework changed nothing on the \
+             pull request. Use Rework again to have a worker act on it."
+        ),
         None => format!(
             "Nothing new to act on for {item}: no changes requested, failing checks or \
              inline comments on the latest commit."
