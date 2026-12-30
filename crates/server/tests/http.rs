@@ -175,7 +175,7 @@ async fn a_new_task_is_written_to_open_work() {
     let (_, body) = app.get("/work").await;
     assert!(body.contains(r#"action="/work/new""#), "{body}");
     fs::create_dir_all(app.dir.path().join("spec/demo")).unwrap();
-    fs::create_dir_all(app.dir.path().join("repo/.git")).unwrap();
+    init_repo(app.dir.path());
     app.post(
         "/settings/projects",
         "name=demo&spec_dir=spec/demo&repo=repo",
