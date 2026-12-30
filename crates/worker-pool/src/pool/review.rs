@@ -21,6 +21,9 @@ pub enum ReviewChange {
     ClosedUnmerged,
     /// Changes were requested or CI failed; it waits for a rework.
     ChangesRequested,
+    /// Nothing: its feedback still stands, but a rework already answered it
+    /// without pushing anything. Only a check of the one item reports this.
+    AlreadyAnswered,
 }
 
 impl Supervisor {
@@ -36,8 +39,9 @@ impl Supervisor {
         let follow_all = config.follow_all_comments;
         let mut changes = Vec::new();
         for item in self.queue().list(ItemState::InReview)? {
-            if let Some(change) = self.check_item(&gh, &item, follow_all).await? {
-                changes.push((item, change));
+            match self.check_item(&gh, &item, follow_all).await? {
+                None | Some(ReviewChange::AlreadyAnswered) => {}
+                Some(change) => changes.push((item, change)),
             }
         }
         for item in self.queue().list(ItemState::Hold)? {
@@ -86,7 +90,7 @@ impl Supervisor {
         }
         let gh = github::program(self.config().cli_dir.as_deref());
         let change = self.check_item(&gh, item, true).await?;
-        if change.is_some() {
+        if !matches!(change, None | Some(ReviewChange::AlreadyAnswered)) {
             self.shared.touched();
         }
         Ok(change)
@@ -217,7 +221,7 @@ impl Supervisor {
                     && status.reviewed_at <= meta.answered_review_at
                     && !has_news(&feedback, meta.answered_feedback.as_deref())
                 {
-                    return Ok(None);
+                    return Ok(Some(ReviewChange::AlreadyAnswered));
                 }
                 let kinds = feedback_kinds(&feedback);
                 // Main moving or a bot commenting on every push can keep a pull

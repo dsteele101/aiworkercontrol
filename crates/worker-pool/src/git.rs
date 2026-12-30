@@ -114,7 +114,7 @@ pub(crate) async fn merge_base(worktree: &Path, base: &str) -> Result<BaseMerge,
     if check(worktree, &["merge-base", "--is-ancestor", base, "HEAD"]).await? {
         return Ok(BaseMerge::UpToDate);
     }
-    let message = format!("chore: merge {base}");
+    let message = merge_message(base);
     let args = ["merge", "--no-edit", "-m", &message, base];
     let output = run(worktree, &args).await?;
     if output.status.success() {
@@ -127,6 +127,25 @@ pub(crate) async fn merge_base(worktree: &Path, base: &str) -> Result<BaseMerge,
     } else {
         Err(failed(&args, &output))
     }
+}
+
+/// The message [`merge_base`] gives its merge commits.
+fn merge_message(base: &str) -> String {
+    format!("chore: merge {base}")
+}
+
+/// Whether all the worktree's branch has that neither `since` nor `base` does
+/// is merges [`merge_base`] made, such as one left by an earlier run that
+/// added nothing to it.
+pub(crate) async fn only_base_merges(
+    worktree: &Path,
+    since: &str,
+    base: &str,
+) -> Result<bool, PoolError> {
+    let message = merge_message(base);
+    let args = ["log", "--format=%s", "HEAD", "--not", since, base];
+    let subjects = git(worktree, &args).await?;
+    Ok(subjects.lines().all(|subject| subject == message))
 }
 
 /// Removes the worktree at `path` if there is one, discarding anything
@@ -346,6 +365,13 @@ pub(crate) async fn own_commits(
 pub(crate) async fn uncommitted(worktree: &Path) -> Result<usize, PoolError> {
     let out = git(worktree, &["status", "--porcelain"]).await?;
     Ok(out.lines().count())
+}
+
+/// Whether tracked files in the worktree have changes that are not committed.
+/// Untracked files do not count: builds and tests leave some behind.
+pub(crate) async fn has_edits(worktree: &Path) -> Result<bool, PoolError> {
+    let args = ["status", "--porcelain", "--untracked-files=no"];
+    Ok(!git(worktree, &args).await?.trim().is_empty())
 }
 
 /// What the worktree's `HEAD` changed since `base`.

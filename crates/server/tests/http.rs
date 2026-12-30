@@ -1088,6 +1088,41 @@ async fn in_review_items_show_their_pull_request_and_status() {
 }
 
 #[tokio::test]
+async fn checking_an_item_says_when_answered_feedback_still_stands() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let app = app();
+    // A `gh` that reports a request for changes on commit `abc`.
+    let gh = app.dir.path().join("no-clis/gh");
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+case "$1 $2" in
+  "pr view") echo '{"state":"OPEN","headRefOid":"abc","reviews":[{"state":"CHANGES_REQUESTED","author":{"login":"m"},"body":"Rename it.","commit":{"oid":"abc"}}]}' ;;
+  "api --paginate") echo '[[]]' ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let review = app.dir.path().join("work/inreview/demo");
+    fs::create_dir_all(&review).unwrap();
+    fs::write(review.join("a.txt"), "item").unwrap();
+    fs::write(
+        review.join("a.meta.json"),
+        r####"{"turns": 2, "pr_url": "https://github.com/up/repo/pull/7", "pushed_head": "abc",
+            "answered_head": "abc", "answered_feedback": "### Review by m (CHANGES_REQUESTED)\n\nRename it."}"####,
+    )
+    .unwrap();
+
+    app.post("/review/check", "item=demo%2Fa.txt").await;
+    let (_, page) = app.get("/").await;
+    assert!(page.contains("still stands"), "{page}");
+    assert!(!page.contains("Nothing new to act on"), "{page}");
+}
+
+#[tokio::test]
 async fn history_page_loads_its_scripts_from_the_app() {
     let app = app();
     let (status, body) = app.get("/history").await;
