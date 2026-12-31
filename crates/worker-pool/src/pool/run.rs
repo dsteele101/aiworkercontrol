@@ -15,7 +15,7 @@ use super::{PoolConfig, Shared, unix_now};
 use crate::agent::Halt;
 use crate::commands::{self, Tracker, TurnRef};
 use crate::history::{REASSESSMENT_LIMIT, feedback_kinds};
-use crate::{PoolError, Project, PullRequests, agent, git, github, prompt};
+use crate::{ItemMeta, PoolError, Project, PullRequests, agent, git, github, prompt};
 
 /// Which kind of run an item gets.
 #[derive(Debug, Clone)]
@@ -55,6 +55,9 @@ pub(super) enum Finish {
     },
     /// Committed but not published: needs a person.
     Hold { report: String, reason: String },
+    /// Not carried out: the agent found the work done already. Needs a person
+    /// to override that or close the item.
+    Reject { report: String, reason: String },
 }
 
 /// `text` cut to at most `limit` characters, marked when anything was left out.
@@ -168,6 +171,7 @@ impl Shared {
         let worktree = project.worktree_path(item);
         let branch = Project::branch(item);
         let mut base_note = None;
+        let mut duplicate_check = false;
         let (mut prompt, fresh, since) = match kind {
             Kind::New => {
                 git::prepare_worktree(&project.repo, &project.base_ref, &worktree, &branch)
@@ -176,7 +180,13 @@ impl Shared {
                         PoolError::Git { .. } => PoolError::ProjectSetup(e.to_string()),
                         other => other,
                     })?;
-                let prompt = prompt::build(project, item, &body)?;
+                let mut prompt = prompt::build(project, item, &body)?;
+                if ItemMeta::load(&self.queue, ItemState::InProgress, item)?.allow_duplicate {
+                    prompt.push_str(prompt::DUPLICATE_ALLOWED);
+                } else if project.duplicate_protection {
+                    duplicate_check = true;
+                    prompt.push_str(prompt::DUPLICATE_CHECK);
+                }
                 (prompt, true, project.base_ref.clone())
             }
             Kind::Rework {
@@ -275,6 +285,25 @@ impl Shared {
         let own_remote = project.pr.as_ref().map(|pr| pr.push_remote.as_str());
         let added = git::own_commits(&worktree, &since, own_remote).await?;
         let unchanged = added.is_empty();
+        // Only a run that committed nothing can be a rejection: the summary of
+        // finished work may well quote such an object.
+        if unchanged
+            && duplicate_check
+            && let Some(why) = outcome.summary().and_then(prompt::rejection)
+        {
+            let reason = format!("rejected as a duplicate: {why}");
+            let report = format!(
+                "# {item}\n\n\
+                 - Project: {project_name}\n\
+                 - Provider: {provider}\n\
+                 - Log: `{log}`\n\n\
+                 ## Rejected as a duplicate\n\n{why}\n",
+                project_name = project.name,
+                provider = config.provider.provider.label(),
+                log = log.display(),
+            );
+            return Ok(Finish::Reject { report, reason });
+        }
         if unchanged && (!may_leave_unchanged(kind, &outcome) || git::has_edits(&worktree).await?) {
             // Say what happened, in the error that lands in the hold reason
             // and the history: the agent often declines on purpose, and its

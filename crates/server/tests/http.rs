@@ -904,6 +904,56 @@ async fn held_items_show_their_reason_and_can_be_returned() {
 }
 
 #[tokio::test]
+async fn a_rejected_item_shows_why_and_the_rejection_can_be_overridden() {
+    let app = app();
+    let hold = app.dir.path().join("work/hold/demo");
+    fs::create_dir_all(&hold).unwrap();
+    fs::write(hold.join("a.txt"), "item").unwrap();
+    fs::write(
+        hold.join("a.meta.json"),
+        r#"{"turns": 1, "duplicate": true, "hold_reason": "rejected as a duplicate: a.rs does it"}"#,
+    )
+    .unwrap();
+
+    let (_, page) = app.get("/").await;
+    let group = &page[page.find(r#"id="grp-attention""#).unwrap()..];
+    let group = &group[..group.find("</section>").unwrap()];
+    assert!(
+        group.contains("on hold: rejected as a duplicate: a.rs does it"),
+        "{group}"
+    );
+    assert!(group.contains("Override rejection"), "{group}");
+    assert!(!group.contains("Return to agent"), "{group}");
+
+    app.post("/resume", "item=demo%2Fa.txt").await;
+    let meta = fs::read_to_string(app.dir.path().join("work/open/demo/a.meta.json")).unwrap();
+    assert!(meta.contains(r#""allow_duplicate": true"#), "{meta}");
+    assert!(!meta.contains("hold_reason"), "{meta}");
+}
+
+#[tokio::test]
+async fn duplication_protection_is_set_per_project() {
+    let app = app();
+    fs::create_dir_all(app.dir.path().join("spec/demo")).unwrap();
+    init_repo(app.dir.path());
+    let checked = r#"name="duplicate_protection" checked"#;
+    let form = "name=demo&spec_dir=spec/demo&repo=repo";
+    app.post("/settings/projects", form).await;
+    assert!(!app.saved().projects[0].duplicate_protection);
+    assert!(!app.get("/settings").await.1.contains(checked));
+
+    let on = format!("{form}&edit=1&duplicate_protection=on");
+    app.post("/settings/projects", &on).await;
+    assert!(app.saved().projects[0].duplicate_protection);
+    assert!(app.state.pool().config().projects[0].duplicate_protection);
+    assert!(app.get("/settings").await.1.contains(checked));
+
+    app.post("/settings/projects", &format!("{form}&edit=1"))
+        .await;
+    assert!(!app.saved().projects[0].duplicate_protection);
+}
+
+#[tokio::test]
 async fn a_held_item_can_be_closed() {
     let app = app();
     let hold = app.dir.path().join("work/hold/demo");

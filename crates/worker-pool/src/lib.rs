@@ -38,6 +38,12 @@
 //! work items or reject. Each research run is recorded in the work history
 //! too, under the project's [`RESEARCH_ITEM`].
 //!
+//! A project can have duplication protection
+//! ([`Project::duplicate_protection`]): the agent first checks whether the
+//! repository already has what a new item asks for, and one that would add,
+//! fix and improve nothing goes on hold with the reason.
+//! [`Supervisor::resume`] overrides that.
+//!
 //! A project can be mapped ([`Supervisor::map_project`]): an agent splits its
 //! codebase into components, with how they depend on each other and a guide
 //! to each. Runs on its items are pointed at the guides, and the history

@@ -258,7 +258,7 @@ impl Shared {
                         let to = match &finish {
                             Finish::Close { .. } => TurnOutcome::Closed,
                             Finish::Review { .. } => TurnOutcome::Review,
-                            Finish::Hold { .. } => TurnOutcome::Hold,
+                            Finish::Hold { .. } | Finish::Reject { .. } => TurnOutcome::Hold,
                         };
                         self.finish(&item, finish, provider)
                             .map(|()| to)
@@ -392,11 +392,12 @@ impl Shared {
 
     /// Moves a successfully run item on: to `closed`, to review with its
     /// pull request (and `provider`, who pushed to it), or to hold when its
-    /// work could not be published.
+    /// work could not be published or was rejected as a duplicate.
     fn finish(&self, item: &WorkItem, finish: Finish, provider: Provider) -> Result<(), PoolError> {
         let queue = &self.queue;
         let mut meta = ItemMeta::load(queue, ItemState::InProgress, item)?;
         meta.last_error = None;
+        meta.duplicate = matches!(finish, Finish::Reject { .. });
         let (report, to) = match finish {
             Finish::Close { report } => (report, ItemState::Closed),
             Finish::Review {
@@ -414,7 +415,7 @@ impl Shared {
                 meta.provider = Some(provider);
                 (report, ItemState::InReview)
             }
-            Finish::Hold { report, reason } => {
+            Finish::Hold { report, reason } | Finish::Reject { report, reason } => {
                 meta.hold_reason = Some(reason);
                 (report, ItemState::Hold)
             }

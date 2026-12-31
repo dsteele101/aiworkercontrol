@@ -151,6 +151,9 @@ case "$prompt" in
     echo $! > "$AIWC_CHILD_PID_FILE"
     echo '{"type":"result","is_error":false,"result":"left a child"}'
     exit 0 ;;
+  *ALREADY-EXISTS*"Duplication protection is on"*)
+    echo '{"type":"result","is_error":false,"result":"```json\n{\"rejected\": \"README already says hi, and the item changes nothing about it.\"}\n```"}'
+    exit 0 ;;
   *NO-COMMIT*)
     echo '{"type":"result","is_error":false,"result":"looked around"}'
     exit 0 ;;
@@ -850,6 +853,61 @@ async fn resuming_a_held_item_resets_its_turns() {
     assert_eq!(meta.turns, 1, "turns restart from zero");
     assert_eq!(meta.last_error, None);
     assert_eq!(meta.hold_reason, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_is_rejected_until_a_person_overrides_it() {
+    let mut fx = fixture(
+        &[("dup.txt", "ALREADY-EXISTS"), ("new.txt", "Fix the thing")],
+        1,
+    );
+    fx.config.projects[0].duplicate_protection = true;
+    // A rejection is not a failure: it holds the item with turns to spare.
+    fx.config.max_turns = 3;
+    let queue = Queue::new(fx.root.join("work"));
+    let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
+    pool.start();
+    wait_for(&pool, |s| {
+        queue.list(State::Hold).unwrap().len() == 1
+            && queue.list(State::Closed).unwrap().len() == 1
+            && idle(s)
+    })
+    .await;
+
+    let dup = WorkItem::new("demo", "dup.txt");
+    let meta = pool.meta(State::Hold, &dup).unwrap();
+    assert!(meta.duplicate && !meta.allow_duplicate);
+    assert_eq!((meta.turns, meta.last_error), (1, None));
+    let why = "README already says hi, and the item changes nothing about it.";
+    assert_eq!(
+        meta.hold_reason,
+        Some(format!("rejected as a duplicate: {why}"))
+    );
+    let result = fs::read_to_string(fx.root.join("work/hold/demo/dup.result.md")).unwrap();
+    assert!(result.contains(why), "{result}");
+
+    pool.resume(&dup).await.unwrap();
+    wait_for(&pool, |s| {
+        queue.list(State::Closed).unwrap().len() == 2 && idle(s)
+    })
+    .await;
+    pool.stop();
+    let meta = pool.meta(State::Closed, &dup).unwrap();
+    assert!(!meta.duplicate && meta.allow_duplicate);
+    assert_eq!(meta.hold_reason, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_duplication_protection_no_item_is_checked() {
+    let fx = fixture(&[("dup.txt", "ALREADY-EXISTS")], 1);
+    let queue = Queue::new(fx.root.join("work"));
+    let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
+    pool.start();
+    wait_for(&pool, |s| {
+        queue.list(State::Closed).unwrap().len() == 1 && idle(s)
+    })
+    .await;
+    pool.stop();
 }
 
 #[tokio::test(flavor = "multi_thread")]

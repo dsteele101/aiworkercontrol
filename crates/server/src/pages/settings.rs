@@ -73,7 +73,17 @@ fn project_fields(project: Option<&Project>) -> Markup {
             code { "issue-<number>.txt" } ", a few at a time: that many are kept waiting in "
             code { "open" } ", and more follow as workers take them. The token is only needed for private repositories."
         }
-        label.f { "Worktree setup command (optional)" }
+        label.switch {
+            input type="checkbox" name="duplicate_protection" checked[project.is_some_and(|p| p.duplicate_protection)];
+            div {
+                b { "Duplication protection" }
+                span {
+                    "Before starting on a new item, the worker checks whether the repository already has what it asks for. "
+                    "An item that would add, fix and improve nothing is rejected: it goes to Needs attention with the reason, and you can override that."
+                }
+            }
+        }
+        label.f style="margin-top:12px" { "Worktree setup command (optional)" }
         input type="text" name="setup" placeholder="e.g. cp \"$AIWC_REPO\"/data/*.json data/" value=[project.and_then(|p| p.setup.as_deref())];
         label.f style="margin-top:12px" { "Ignored comment markers (optional, one per line)" }
         textarea name="ignore_comments" rows="2" placeholder="pr-review-deferred" { (project.map(|p| p.ignore_comments.join("\n")).unwrap_or_default()) }
@@ -530,6 +540,11 @@ pub(crate) fn settings(
                                         @else { span.muted { "none" } }
                                     }
                                     dt { "Build jobs" } dd { (project.build_jobs) }
+                                    dt { "Duplication protection" }
+                                    dd {
+                                        @if project.duplicate_protection { "on" }
+                                        @else { span.muted { "off" } }
+                                    }
                                     dt { "Environment" }
                                     dd {
                                         @if project.env.is_empty() { span.muted { "none" } }
