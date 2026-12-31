@@ -19,6 +19,7 @@
 
 mod guard;
 mod login;
+mod map_export;
 mod pages;
 mod routes;
 mod settings;

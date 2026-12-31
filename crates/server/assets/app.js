@@ -50,7 +50,7 @@
     }
     // A click outside an open menu closes it, so only one is open.
     for (const menu of document.querySelectorAll("details.menu[open]")) {
-      if (!menu.contains(e.target)) menu.removeAttribute("open");
+      if (!menu.contains(e.target) || e.target.closest("a[download]")) menu.removeAttribute("open");
     }
   });
 

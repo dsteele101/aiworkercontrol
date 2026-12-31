@@ -42,6 +42,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/commands.json", get(commands_json))
         .route("/map", get(map_page))
         .route("/map.json", get(map_json))
+        .route("/map/export", get(map_export))
         .route("/map/run", post(run_map))
         .route("/map/auto", post(set_auto_map))
         .route("/static/{name}", get(static_file))
@@ -250,6 +251,53 @@ async fn map_json(State(app): State<AppState>, Query(q): Query<MapQuery>) -> Res
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct MapExportQuery {
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+/// Exports a project's finished map as HTML, PDF or Markdown for download.
+async fn map_export(State(app): State<AppState>, Query(q): Query<MapExportQuery>) -> Response {
+    let raw_format = q.format.as_deref().unwrap_or_default();
+    let Some(format) = crate::map_export::ExportFormat::parse(raw_format) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Unsupported export format (expected html, pdf, or markdown).",
+        )
+            .into_response();
+    };
+    let project = q.project.as_deref().unwrap_or_default();
+    let view = match app.pool().map(project) {
+        Ok(view) => view,
+        Err(e @ PoolError::UnknownProject(_)) => {
+            return (StatusCode::NOT_FOUND, e.to_string()).into_response();
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let Some(map) = &view.map else {
+        return (
+            StatusCode::NOT_FOUND,
+            format!("{} has no finished map yet.", view.project),
+        )
+            .into_response();
+    };
+    let exported = crate::map_export::export(&view.project, map, &view.pulls, format);
+    let disposition = format!("attachment; filename=\"{}\"", exported.filename);
+    (
+        [
+            (header::CONTENT_TYPE, exported.content_type.to_string()),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        exported.body,
+    )
+        .into_response()
 }
 
 /// The map page of `project`.

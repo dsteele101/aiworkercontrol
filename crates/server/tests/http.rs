@@ -6,7 +6,7 @@ use std::fs;
 
 use agent_backend::Provider;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderMap, Request, StatusCode, header};
 use server::{AppState, SETTINGS_FILE, Settings};
 use tower::ServiceExt;
 use worker_pool::Scheme;
@@ -83,6 +83,21 @@ impl App {
                 .unwrap(),
         )
         .await
+    }
+
+    async fn get_raw(&self, path: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let req = Request::get(path)
+            .header(header::HOST, HOST)
+            .body(Body::empty())
+            .unwrap();
+        let res = server::router(self.state.clone())
+            .oneshot(req)
+            .await
+            .unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        (status, headers, body.to_vec())
     }
 
     async fn post(&self, path: &str, form: &str) -> StatusCode {
@@ -2081,4 +2096,150 @@ async fn the_guides_a_run_opened_are_in_the_history() {
     assert_eq!(json["items"][0]["mapping"], false);
     let (_, page) = app.get("/?item=demo%2Fa.txt").await;
     assert!(page.contains("guided by core, ui"), "{page}");
+}
+
+#[tokio::test]
+async fn finished_map_can_be_exported_as_html_pdf_and_markdown() {
+    let app = app_with_project().await;
+
+    // Without a finished map, the Map page hides Export and /map/export says 404.
+    let (_, page) = app.get("/map?project=demo").await;
+    assert!(!page.contains("/map/export"), "{page}");
+    let (status, _) = app.get("/map/export?project=demo&format=html").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = app.get("/map/export?project=demo&format=pdf").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = app.get("/map/export?project=nope&format=pdf").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = app.get("/map/export?project=demo&format=csv").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = app.get("/map/export?project=demo").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Save a finished map with components, dependencies, guides and a PR.
+    let dir = app.dir.path().join("work/maps/demo");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("map.json"),
+        r###"{
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "mapped_at": 1700000000,
+            "mapped_by": "Anthropic",
+            "overview": "A two-crate service.",
+            "components": [
+                {
+                    "id": "api",
+                    "name": "Web API",
+                    "paths": ["src/api"],
+                    "files": 3,
+                    "summary": "Handles HTTP requests.",
+                    "guide": "## Responsibility\nRoutes traffic to `core`.",
+                    "depends_on": [{"on": "core", "why": "Loads state"}]
+                },
+                {
+                    "id": "core",
+                    "name": "Core",
+                    "paths": ["src/core"],
+                    "files": 4,
+                    "summary": "Runs the engine.",
+                    "guide": "## Testing\nRun `cargo test`.",
+                    "depends_on": []
+                }
+            ],
+            "unmapped": 1
+        }"###,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("pulls.json"),
+        r#"[{"number":7,"title":"feat: export","url":"https://github.com/up/repo/pull/7","state":"open","author":"me","branch":"ai/export","files":["src/api/mod.rs"]}]"#,
+    )
+    .unwrap();
+
+    // Map page now shows the Export menu with links for all formats.
+    let (_, page) = app.get("/map?project=demo").await;
+    assert!(
+        page.contains("/map/export?project=demo&amp;format=html"),
+        "{page}"
+    );
+    assert!(
+        page.contains("/map/export?project=demo&amp;format=pdf"),
+        "{page}"
+    );
+    assert!(
+        page.contains("/map/export?project=demo&amp;format=markdown"),
+        "{page}"
+    );
+
+    // HTML export.
+    let (status, headers, body) = app.get_raw("/map/export?project=demo&format=html").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_DISPOSITION).unwrap(),
+        r#"attachment; filename="demo-map.html""#
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("<svg "));
+    assert!(html.contains("Web API"));
+    assert!(html.contains("A two-crate service."));
+    assert!(html.contains("https://github.com/up/repo/pull/7"));
+
+    // PDF export.
+    let (status, headers, body) = app.get_raw("/map/export?project=demo&format=pdf").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/pdf"
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_DISPOSITION).unwrap(),
+        r#"attachment; filename="demo-map.pdf""#
+    );
+    assert!(body.starts_with(b"%PDF-1.4\n"));
+    assert!(body.ends_with(b"%%EOF\n"));
+    let pdf_text = String::from_utf8_lossy(&body);
+    assert!(pdf_text.contains("(Web API)"));
+    assert!(pdf_text.contains("(Core)"));
+    assert!(pdf_text.contains("/Type /Outlines"));
+
+    // Markdown export.
+    let (status, headers, body) = app.get_raw("/map/export?project=demo&format=md").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/markdown; charset=utf-8"
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_DISPOSITION).unwrap(),
+        r#"attachment; filename="demo-map.md""#
+    );
+    let md = String::from_utf8(body).unwrap();
+    assert!(md.contains("# demo — Project Map"));
+    assert!(md.contains("c_api --> c_core"));
+
+    // Request guard protects /map/export from foreign Host headers.
+    let (status, _) = app
+        .send(
+            Request::get("/map/export?project=demo&format=pdf")
+                .header(header::HOST, "evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Corrupted map.json surfaces as 500 rather than panicking.
+    fs::write(dir.join("map.json"), "{").unwrap();
+    let (status, _) = app.get("/map/export?project=demo&format=pdf").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }

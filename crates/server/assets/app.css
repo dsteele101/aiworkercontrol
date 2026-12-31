@@ -104,8 +104,8 @@ details.menu > summary::-webkit-details-marker { display: none; }
 details.menu[open] > div { position: absolute; right: 0; z-index: 20; display: flex; flex-direction: column; gap: 2px;
   margin-top: 6px; padding: 6px; min-width: 180px; white-space: nowrap; background: var(--panel);
   border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--pop); }
-details.menu[open] > div button { width: 100%; justify-content: flex-start; border-color: transparent; box-shadow: none; background: none; }
-details.menu[open] > div button:hover { background: var(--raise); }
+details.menu[open] > div button, details.menu[open] > div a.btn { width: 100%; justify-content: flex-start; border-color: transparent; box-shadow: none; background: none; }
+details.menu[open] > div button:hover, details.menu[open] > div a.btn:hover { background: var(--raise); }
 details.menu[open] > div label.check { margin: 0; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
 details.menu[open] > div label.check:hover { background: var(--raise); }
 details.menu.left[open] > div { left: 0; right: auto; }
