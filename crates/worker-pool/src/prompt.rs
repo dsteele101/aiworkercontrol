@@ -122,6 +122,42 @@ fn reassess_section(pr_url: &str, branch: &str) -> String {
     )
 }
 
+/// The check an agent makes before starting on a new item in a project with
+/// [`Project::duplicate_protection`]. Its rejection is read back by
+/// [`rejection`].
+pub(crate) const DUPLICATE_CHECK: &str = "\nDuplication protection is on for this project. \
+     Before you change anything, check whether the repository already has what the work \
+     item asks for: search the code, its tests and its documentation by what the \
+     functionality does, not only by the names the item uses.\n\
+     - If it does not exist, or only part of it does, carry out the work item.\n\
+     - If it exists, consider whether it is broken and the item is about fixing it. Check \
+     that it really works rather than assuming so from the code being there.\n\
+     - If it exists and works, consider whether the item is about improving or altering \
+     it. Refactoring, performance, tests and documentation count as improvements.\n\
+     - If the item creates, fixes or improves something, or you cannot tell, carry it \
+     out.\n\
+     - Only if it does none of these, reject it: change and commit nothing, write no pull \
+     request, and make your final message just this JSON object, its text in plain \
+     words for the person who will decide what to do with the item:\n\
+     {\"rejected\": \"<what already exists and where, and why the item is neither new \
+     functionality, a fix nor an improvement>\"}\n";
+
+/// Tells the agent that a person overrode an earlier rejection of the item.
+pub(crate) const DUPLICATE_ALLOWED: &str = "\nAn earlier run rejected this work item because \
+     the repository already has what it asks for. The user has seen that and wants the \
+     work done anyway, so carry it out: do not stop because something like it exists.\n";
+
+/// Why the agent rejected its item as a duplicate, if its final `message`
+/// does, as [`DUPLICATE_CHECK`] asks.
+pub(crate) fn rejection(message: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Rejection {
+        rejected: String,
+    }
+    let reason = find_json::<Rejection>(message)?.rejected.trim().to_string();
+    (!reason.is_empty()).then_some(reason)
+}
+
 /// How to verify a change without spending the run on whole test suites,
 /// which on a large repository can take longer than the change itself.
 const CHECKS: &str = "- Run the repository's own checks for what you changed, at the \
@@ -317,6 +353,14 @@ mod tests {
             assert!(prompt.contains("rerun only the tests that failed"));
             assert!(prompt.contains("`CARGO_TARGET_DIR` points at a build cache"));
         }
+    }
+
+    #[test]
+    fn a_rejection_is_read_only_with_its_reason() {
+        let fenced = "It exists.\n```json\n{\"rejected\": \" `a.rs` does it. \"}\n```";
+        assert_eq!(rejection(fenced).as_deref(), Some("`a.rs` does it."));
+        assert_eq!(rejection(r#"{"rejected": " "}"#), None);
+        assert_eq!(rejection("I rejected nothing {really}."), None);
     }
 
     #[test]

@@ -309,13 +309,16 @@ impl Supervisor {
     /// Returns an item on hold to the agents with a fresh turn count. If its
     /// pull request is still open it goes back to review and its feedback is
     /// gathered afresh, since the pull request moves on while the item is
-    /// held; otherwise it starts over from `open`.
+    /// held; otherwise it starts over from `open`. An item an agent rejected
+    /// as a duplicate is then carried out regardless: returning it overrides
+    /// the rejection for good.
     pub async fn resume(&self, item: &WorkItem) -> Result<(), PoolError> {
         let queue = self.queue();
         if !queue.list(ItemState::Hold)?.contains(item) {
             return Err(PoolError::NotOnHold(item.clone()));
         }
         let meta = ItemMeta::load(queue, ItemState::Hold, item)?;
+        let allow_duplicate = meta.duplicate || meta.allow_duplicate;
         let pr_open = match &meta.pr_url {
             Some(url) => {
                 let gh = github::program(self.config().cli_dir.as_deref());
@@ -333,6 +336,7 @@ impl Supervisor {
                 pr_title: meta.pr_title,
                 pushed_head: meta.pushed_head,
                 remote_branch: meta.remote_branch,
+                allow_duplicate,
                 ..ItemMeta::default()
             };
             (fresh, ItemState::InReview)
@@ -340,6 +344,7 @@ impl Supervisor {
             (
                 ItemMeta {
                     title: meta.title,
+                    allow_duplicate,
                     ..ItemMeta::default()
                 },
                 ItemState::Open,

@@ -54,6 +54,11 @@ pub struct Project {
     /// Whether the project is mapped again as changes land on its base.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_map: bool,
+    /// Whether the agent first checks that a new item asks for something the
+    /// repository does not have yet, and rejects it when it does not. A
+    /// rejected item goes on hold until a person overrides that or closes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub duplicate_protection: bool,
 }
 
 impl Project {
@@ -126,6 +131,7 @@ impl Project {
             ignore_comments: Vec::new(),
             issues: None,
             auto_map: false,
+            duplicate_protection: false,
         }
     }
 

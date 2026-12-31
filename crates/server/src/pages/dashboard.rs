@@ -147,7 +147,11 @@ fn queue_row<'a>(
                 "bad",
                 0,
                 true,
-                ("On hold", "bad", "hold"),
+                if meta.duplicate {
+                    ("Rejected", "bad", "hold")
+                } else {
+                    ("On hold", "bad", "hold")
+                },
             )
         }
         ItemState::InReview if meta.needs_rework.is_some() => {
@@ -547,7 +551,7 @@ fn group(
                 @if held {
                     span.gacts {
                         form.inline method="post" action="/resume-all" {
-                            button.sm title="Reset the turn count of every held item and give them all back to the agents" { "Return all held to agent" }
+                            button.sm title="Reset the turn count of every held item and give them all back to the agents, overriding any rejection" { "Return all held to agent" }
                         }
                         form.inline method="post" action="/close-all" onsubmit="return confirm('Close every held item without more work?')" {
                             button.sm title="Close every held item without more work" { "Close all held" }
@@ -713,7 +717,11 @@ fn actions(r: &QueueRow, full: bool) -> Markup {
             ItemState::Hold => {
                 form.inline method="post" action="/resume" {
                     (hidden)
-                    button.sm title="Reset its turn count and give it back to the agents" { "Return to agent" }
+                    @if r.meta.duplicate {
+                        button.sm title="Have the agents carry it out anyway, without checking again whether it is a duplicate" { "Override rejection" }
+                    } @else {
+                        button.sm title="Reset its turn count and give it back to the agents" { "Return to agent" }
+                    }
                 }
                 form.inline method="post" action="/close" {
                     (hidden)

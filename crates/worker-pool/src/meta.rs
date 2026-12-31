@@ -82,6 +82,14 @@ pub struct ItemMeta {
     /// The provider whose run last pushed to the pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<Provider>,
+    /// Whether the item is on hold because an agent rejected it as a
+    /// duplicate, see [`Project::duplicate_protection`](crate::Project).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub duplicate: bool,
+    /// Whether a person overrode such a rejection: the item is then carried
+    /// out without the check.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_duplicate: bool,
 }
 
 impl ItemMeta {

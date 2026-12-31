@@ -1620,6 +1620,8 @@ struct ProjectForm {
     issues_token: String,
     #[serde(default)]
     issues_report_back: Option<String>,
+    #[serde(default)]
+    duplicate_protection: Option<String>,
     /// Set when editing a saved project, where a blank token keeps the saved one.
     #[serde(default)]
     edit: Option<String>,
@@ -1646,6 +1648,7 @@ async fn add_project(State(app): State<AppState>, Form(f): Form<ProjectForm>) ->
         if !f.base_ref.trim().is_empty() {
             project.base_ref = f.base_ref.trim().to_string();
         }
+        project.duplicate_protection = f.duplicate_protection.is_some();
         project.setup = Some(f.setup.trim().to_string()).filter(|s| !s.is_empty());
         project.ignore_comments = f
             .ignore_comments

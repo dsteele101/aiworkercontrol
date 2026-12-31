@@ -80,6 +80,12 @@ an empty `<name>.top` file beside it marks it.
   ones their item touches; without one they work as before. The history says
   which guides each run opened, as far as its tool calls tell. A finished map
   can be exported from the Map page as standalone HTML, PDF or Markdown.
+- **Duplication protection:** turned on for a project in its settings, workers
+  first check whether the repository already has what a new item asks for. If it
+  does, and the item is neither a fix nor an improvement, it is rejected: it
+  goes on hold, listed under **Needs attention** with the reason. **Override
+  rejection** has the workers do it anyway, without checking again; **Close**
+  drops it.
 - **Safety:** agents that hang are stopped along with their whole process tree,
   and the server listens on loopback only.
 
@@ -175,6 +181,7 @@ spec_dir = "spec/myproject"  # spec files listed in the agent's prompt
 repo = "/home/me/dev/myproject"
 base_ref = "main"            # branches are cut from here
 # setup = "cp $AIWC_REPO/.env $AIWC_WORKTREE/"   # run in each new worktree first
+# duplicate_protection = true  # reject new items the repo already covers
 # auto_map = true            # map changes as they land on base_ref; see the Map page
 
 [projects.pr]                # omit to commit locally without pushing
