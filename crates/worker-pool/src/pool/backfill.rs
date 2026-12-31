@@ -240,6 +240,7 @@ fn plan(item: &WorkItem, facts: &Facts, known: &[&Entry]) -> Vec<Entry> {
                 _ => 0,
             },
             findings: None,
+            guide: None,
             lines_added: None,
             lines_removed: None,
             files_changed: None,

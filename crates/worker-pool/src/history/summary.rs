@@ -52,6 +52,9 @@ pub struct ItemSummary {
     /// The project's research runs rather than a work item: see
     /// [`super::RESEARCH_ITEM`].
     pub research: bool,
+    /// The project's mapping runs rather than a work item: see
+    /// [`super::MAP_ITEM`].
+    pub mapping: bool,
     /// New findings its research runs reported.
     pub findings: u32,
     /// Some of its runs were made up from its sidecars afterwards, so its
@@ -223,6 +226,7 @@ fn one(project: &str, item: &str, entries: &[&Entry], now: u64) -> Option<ItemSu
         stalled_turns: 0,
         first_pass: finished.is_some() && records.len() == 1,
         research: item == super::RESEARCH_ITEM,
+        mapping: item == super::MAP_ITEM,
         findings: 0,
         backfilled: records.iter().any(|r| r.backfilled),
         providers: Vec::new(),
@@ -380,6 +384,7 @@ mod tests {
             tool_calls: BTreeMap::from([("Bash".to_string(), 2)]),
             commits: 1,
             findings: None,
+            guide: None,
             lines_added: Some(5),
             lines_removed: Some(1),
             files_changed: Some(2),

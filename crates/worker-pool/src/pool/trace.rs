@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use agent_backend::{AgentEvent, RunMetrics};
 
 use crate::git::DiffStat;
+use crate::map::GuideReads;
 
 /// A turn's measurements. Filled in by the agent's events and by the run's
 /// steps, and read once the turn ends, however it ended.
@@ -19,6 +20,8 @@ pub(super) struct Trace {
     pub diff: Option<DiffStat>,
     /// The agent's summary of a rework that reassessed the feedback.
     pub reassessment: Option<String>,
+    /// The component guides the run was given, if its project has a map.
+    pub guide: Option<GuideReads>,
 }
 
 impl Trace {
@@ -28,7 +31,10 @@ impl Trace {
             AgentEvent::Model(model) => {
                 self.models.insert(model.clone());
             }
-            AgentEvent::ToolUse { name, .. } => {
+            AgentEvent::ToolUse { name, detail, .. } => {
+                if let Some(guide) = &mut self.guide {
+                    guide.observe(detail);
+                }
                 *self.tool_calls.entry(name.clone()).or_default() += 1;
             }
             AgentEvent::Metrics(m) => {

@@ -26,6 +26,9 @@ const USAGE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
 /// How often projects' issue sources are asked for issues to top up the queue.
 const ISSUES_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// How often projects are looked at for changes to map.
+const MAP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let (root, port) = parse_args(std::env::args().skip(1))?;
@@ -50,6 +53,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(watch_reviews(state.clone()));
     tokio::spawn(refresh_usage(state.clone()));
     tokio::spawn(import_issues(state.clone()));
+    tokio::spawn(map_changes(state.clone()));
     axum::serve(listener, server::router(state))
         .with_graceful_shutdown(stop_requested())
         .await?;
@@ -108,6 +112,18 @@ async fn import_issues(state: server::AppState) {
         }
         for e in errors {
             eprintln!("issues: {e}");
+        }
+    }
+}
+
+/// Every few minutes, has projects that ask for it mapped again if their base
+/// has moved on, and reads mapped projects' latest pull requests.
+async fn map_changes(state: server::AppState) {
+    let mut every = tokio::time::interval(MAP_INTERVAL);
+    loop {
+        every.tick().await;
+        for e in state.pool().map_changes().await {
+            eprintln!("map: {e}");
         }
     }
 }

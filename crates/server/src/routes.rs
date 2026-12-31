@@ -40,6 +40,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/history.json", get(history_json))
         .route("/commands", get(commands_page))
         .route("/commands.json", get(commands_json))
+        .route("/map", get(map_page))
+        .route("/map.json", get(map_json))
+        .route("/map/run", post(run_map))
+        .route("/map/auto", post(set_auto_map))
         .route("/static/{name}", get(static_file))
         .route("/settings", get(settings_page))
         .route("/result", get(result))
@@ -219,6 +223,88 @@ async fn commands_json(State(app): State<AppState>) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct MapQuery {
+    #[serde(default)]
+    live: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+async fn map_page(State(app): State<AppState>, Query(q): Query<MapQuery>) -> Html<String> {
+    let notice = if q.live.is_some() {
+        None
+    } else {
+        app.take_notice()
+    };
+    Html(pages::map(&app, q.project.as_deref(), notice).into_string())
+}
+
+/// A project's map and the pull requests on it, for the map page to draw.
+async fn map_json(State(app): State<AppState>, Query(q): Query<MapQuery>) -> Response {
+    match app.pool().map(q.project.as_deref().unwrap_or_default()) {
+        Ok(view) => axum::Json(view).into_response(),
+        Err(e @ PoolError::UnknownProject(_)) => {
+            (StatusCode::NOT_FOUND, e.to_string()).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// The map page of `project`.
+fn to_map(project: &str) -> Redirect {
+    Redirect::to(&format!("/map?project={}", pages::url_encode(project)))
+}
+
+#[derive(Deserialize)]
+struct RunMapForm {
+    project: String,
+    /// Whether to draw a new map rather than bring the old one up to date.
+    afresh: bool,
+}
+
+async fn run_map(State(app): State<AppState>, Form(f): Form<RunMapForm>) -> Redirect {
+    let outcome = match app.pool().map_project(&f.project, f.afresh) {
+        Ok(()) => Ok(format!(
+            "Mapping {}. If nothing changed since it was last mapped, the map stays as it is.",
+            f.project
+        )),
+        Err(e) => Err(format!("Could not map {}: {e}", f.project)),
+    };
+    app.notify_outcome(outcome);
+    to_map(&f.project)
+}
+
+#[derive(Deserialize)]
+struct AutoMapForm {
+    project: String,
+    on: bool,
+}
+
+async fn set_auto_map(State(app): State<AppState>, Form(f): Form<AutoMapForm>) -> Redirect {
+    let saved = app.update_settings(|s| {
+        let project = s
+            .projects
+            .iter_mut()
+            .find(|p| p.name == f.project)
+            .ok_or(format!("No project named {}.", f.project))?;
+        project.auto_map = f.on;
+        Ok(())
+    });
+    if saved.is_ok() {
+        app.notify(if f.on {
+            format!(
+                "{} is mapped as changes land, while workers run.",
+                f.project
+            )
+        } else {
+            format!("{} is mapped only when you ask for it.", f.project)
+        });
+    }
+    report(&app, saved);
+    to_map(&f.project)
+}
+
 /// The stylesheet, the pages' scripts and the provider logos, compiled in
 /// so they work offline.
 async fn static_file(Path(name): Path<String>) -> Response {
@@ -232,6 +318,7 @@ async fn static_file(Path(name): Path<String>) -> Response {
         "chart.umd.js" => (include_bytes!("../assets/chart.umd.js"), JS),
         "history.js" => (include_bytes!("../assets/history.js"), JS),
         "commands.js" => (include_bytes!("../assets/commands.js"), JS),
+        "map.js" => (include_bytes!("../assets/map.js"), JS),
         "fallbacks.js" => (include_bytes!("../assets/fallbacks.js"), JS),
         "limits.js" => (include_bytes!("../assets/limits.js"), JS),
         "claude.svg" => (include_bytes!("../assets/providers/claude.svg"), SVG),
@@ -1603,12 +1690,12 @@ async fn add_project(State(app): State<AppState>, Form(f): Form<ProjectForm>) ->
                 project.repo.display()
             ));
         }
-        // Editing a project leaves it as active or inactive as it was.
-        project.active = s
-            .projects
-            .iter()
-            .find(|p| p.name == project.name)
-            .is_none_or(|p| p.active);
+        // Editing a project leaves it as active or inactive as it was, and
+        // mapped as it was.
+        if let Some(old) = s.projects.iter().find(|p| p.name == project.name) {
+            project.active = old.active;
+            project.auto_map = old.auto_map;
+        }
         s.projects.retain(|p| p.name != project.name);
         s.projects.push(project);
         s.projects.sort_by(|a, b| a.name.cmp(&b.name));

@@ -38,6 +38,11 @@
 //! work items or reject. Each research run is recorded in the work history
 //! too, under the project's [`RESEARCH_ITEM`].
 //!
+//! A project can be mapped ([`Supervisor::map_project`]): an agent splits its
+//! codebase into components, with how they depend on each other and a guide
+//! to each. Runs on its items are pointed at the guides, and the history
+//! notes which ones each run opened.
+//!
 //! Once a closed item's branch is merged, [`Supervisor::clean_up_merged`]
 //! removes its worktree and branch to free the space.
 
@@ -50,6 +55,7 @@ mod github;
 mod history;
 mod issues;
 mod limits;
+mod map;
 mod meta;
 mod pool;
 mod project;
@@ -63,14 +69,15 @@ pub use balance::{Balancing, Scheme};
 pub use commands::{CommandRecord, RESULT_LIMIT, SETUP_TOOL, TurnRef, command_key};
 pub use error::PoolError;
 pub use history::{
-    Entry, EventKind, ItemEvent, ItemSummary, QuotaSpend, RESEARCH_ITEM, Stage, StageChange,
-    TurnOutcome, TurnReason, TurnRecord, summarize,
+    Entry, EventKind, ItemEvent, ItemSummary, MAP_ITEM, QuotaSpend, RESEARCH_ITEM, Stage,
+    StageChange, TurnOutcome, TurnReason, TurnRecord, summarize,
 };
 pub use issues::{IssueOrder, IssueSource};
 pub use limits::{ProviderLimits, Span, StopHit, UsageLimits};
+pub use map::{Component, Dependency, GuideUse, MapView, MappedPull, ProjectMap, PullState};
 pub use meta::ItemMeta;
 pub use pool::{
-    BranchOutcome, Cleanup, DEFAULT_MAX_UNREVIEWED_REWORKS, DEFAULT_STALL_AFTER,
+    AUTO_MAP_INTERVAL, BranchOutcome, Cleanup, DEFAULT_MAX_UNREVIEWED_REWORKS, DEFAULT_STALL_AFTER,
     DEFAULT_SUGGESTION_RETENTION, PoolConfig, ReviewChange, Supervisor,
 };
 pub use project::{DEFAULT_BUILD_JOBS, Project, PullRequests};

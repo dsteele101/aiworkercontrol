@@ -1895,3 +1895,153 @@ async fn rejected_findings_are_listed_and_can_be_restored() {
     assert!(page.contains("Restored finding 1."), "{page}");
     assert!(page.contains(r#"action="/research/reject""#), "{page}");
 }
+
+/// An app with the project `demo`, over a real repository.
+async fn app_with_project() -> App {
+    let app = app();
+    fs::create_dir_all(app.dir.path().join("spec/demo")).unwrap();
+    init_repo(app.dir.path());
+    app.post(
+        "/settings/projects",
+        "name=demo&spec_dir=spec/demo&repo=repo",
+    )
+    .await;
+    app
+}
+
+#[tokio::test]
+async fn the_map_page_offers_to_map_a_project() {
+    let empty = app();
+    let (status, page) = empty.get("/map").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("to map it."), "{page}");
+
+    let app = app_with_project().await;
+    let (_, page) = app.get("/map").await;
+    assert!(
+        page.contains(r#"href="/map" aria-current="page""#),
+        "{page}"
+    );
+    assert!(page.contains("demo has no map yet"), "{page}");
+    assert!(page.contains("Map project"), "{page}");
+    assert!(page.contains(r#"src="/static/map.js""#), "{page}");
+    let (status, _) = app.get("/static/map.js").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, body) = app.get("/map.json?project=demo").await;
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["map"], serde_json::Value::Null);
+    assert_eq!(json["mapping"], false);
+    let (status, _) = app.get("/map.json?project=nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_saved_map_is_served_with_its_pull_requests() {
+    let app = app_with_project().await;
+    let dir = app.dir.path().join("work/maps/demo");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("map.json"),
+        r#"{"commit":"0123456789abcdef","mapped_at":1700000000,"mapped_by":"Anthropic","overview":"All of it.",
+            "components":[{"id":"core","name":"Core","paths":["src"],"files":4,"summary":"Does it.","guide":"Mind it.","depends_on":[]}],
+            "unmapped":2}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("pulls.json"),
+        r#"[{"number":3,"title":"fix: it","url":"https://github.com/up/repo/pull/3","state":"open","author":"me","branch":"ai/it","files":["src/a.rs","b"]}]"#,
+    )
+    .unwrap();
+
+    let (_, page) = app.get("/map?project=demo").await;
+    assert!(
+        page.contains("1 components, mapped 2023-11-14 22:13 UTC"),
+        "{page}"
+    );
+    assert!(page.contains("<code>0123456789</code>"), "{page}");
+    assert!(page.contains("2 files belong to none"), "{page}");
+    assert!(page.contains("Update map"), "{page}");
+
+    let (_, body) = app.get("/map.json?project=demo").await;
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["map"]["components"][0]["guide"], "Mind it.");
+    let pull = &json["pulls"][0];
+    assert_eq!(pull["components"], serde_json::json!(["core"]));
+    assert_eq!(pull["unmapped"], 1);
+    assert_eq!(pull["from_worker"], true);
+
+    // One that cannot be read can still be drawn anew.
+    fs::write(dir.join("map.json"), "{").unwrap();
+    let (status, page) = app.get("/map?project=demo").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("The map could not be read"), "{page}");
+    assert!(page.contains("Map from scratch"), "{page}");
+}
+
+#[tokio::test]
+async fn mapping_changes_is_saved_and_survives_editing_the_project() {
+    let app = app_with_project().await;
+    assert!(!app.saved().projects[0].auto_map);
+    app.post("/map/auto", "project=demo&on=true").await;
+    assert!(app.saved().projects[0].auto_map);
+    let (_, page) = app.get("/map").await;
+    assert!(page.contains("Mapped again as changes land"), "{page}");
+
+    app.post(
+        "/settings/projects",
+        "name=demo&spec_dir=spec/demo&repo=repo&build_jobs=8&edit=1",
+    )
+    .await;
+    assert!(app.saved().projects[0].auto_map);
+    app.post("/map/auto", "project=demo&on=false").await;
+    assert!(!app.saved().projects[0].auto_map);
+    app.post("/map/auto", "project=nope&on=true").await;
+    let (_, page) = app.get("/map").await;
+    assert!(page.contains("No project named nope"), "{page}");
+}
+
+#[tokio::test]
+async fn a_mapping_run_reports_how_it_went() {
+    let app = app_with_project().await;
+    app.post("/map/run", "project=nope&afresh=false").await;
+    let (_, page) = app.get("/map").await;
+    assert!(page.contains("Could not map nope"), "{page}");
+
+    // There is no CLI to run, so the run fails and says so.
+    let status = app.post("/map/run", "project=demo&afresh=false").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let mut changes = app.state.pool().subscribe();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while app.state.pool().map("demo").unwrap().mapping {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let (_, page) = app.get("/map").await;
+    assert!(page.contains("The last mapping run went wrong"), "{page}");
+    let (_, page) = app.get("/").await;
+    assert!(page.contains("Mapping of demo"), "{page}");
+}
+
+#[tokio::test]
+async fn the_guides_a_run_opened_are_in_the_history() {
+    let app = app_with_project().await;
+    let open = app.dir.path().join("work/open/demo");
+    fs::create_dir_all(&open).unwrap();
+    fs::write(open.join("a.txt"), "item").unwrap();
+    let turn = r#"{"kind":"turn","project":"demo","item":"a.txt","turn":1,"reason":"first","provider":"anthropic","fallback":false,"started_at":1000,"ended_at":1100,"duration_ms":100000,"agent_ms":90000,"outcome":"failed","metrics":{},"commits":0,"guide":{"commit":"abc","components":["core","ui"]}}"#;
+    fs::write(
+        app.dir.path().join("work/history.jsonl"),
+        format!("{turn}\n"),
+    )
+    .unwrap();
+    let (_, body) = app.get("/history.json").await;
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let guide = &json["items"][0]["records"][0]["guide"];
+    assert_eq!(guide["components"], serde_json::json!(["core", "ui"]));
+    assert_eq!(json["items"][0]["mapping"], false);
+    let (_, page) = app.get("/?item=demo%2Fa.txt").await;
+    assert!(page.contains("guided by core, ui"), "{page}");
+}

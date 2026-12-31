@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use super::findings::{NewFinding, title_key};
 use super::{Finding, FindingStatus, Research};
-use crate::prompt::{WAITING, specs_section};
+use crate::prompt::{WAITING, find_json, specs_section};
 use crate::{PoolError, Project};
 
 /// The most earlier findings listed in the prompt, newest first, so the
@@ -24,16 +24,9 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    /// Reads the report out of the agent's final message: the first JSON
-    /// object in it that is one, which the agent may have wrapped in a code
-    /// fence or put after some words of its own.
+    /// Reads the report out of the agent's final message.
     pub fn parse(message: &str) -> Option<Self> {
-        message.match_indices('{').find_map(|(start, _)| {
-            serde_json::Deserializer::from_str(&message[start..])
-                .into_iter::<Self>()
-                .next()
-                .and_then(Result::ok)
-        })
+        find_json(message)
     }
 }
 

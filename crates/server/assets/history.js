@@ -33,10 +33,11 @@
   const providerName = (p) => PROVIDERS[p] || p;
   const modelLabel = (t) => t.models.length ? t.models.join(" + ")
     : (t.model_requested || "unreported");
-  // An item's state for filtering and sorting; a project's research runs are
-  // kept under an item of their own, never in the queue.
-  const stateOf = (item) => item.research ? "research" : (item.state || "removed");
-  const itemLabel = (item) => item.research ? item.project + " · research" : item.project + "/" + item.item;
+  // An item's state for filtering and sorting; a project's research and
+  // mapping runs are kept under items of their own, never in the queue.
+  const aside = (item) => item.research ? "research" : item.mapping ? "mapping" : null;
+  const stateOf = (item) => aside(item) || item.state || "removed";
+  const itemLabel = (item) => aside(item) ? item.project + " · " + aside(item) : item.project + "/" + item.item;
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
   function el(tag, attrs, ...children) {
@@ -116,7 +117,8 @@
     const parts = [item.item, item.project, item.state, item.pr_url, item.finished];
     for (const t of item.records) {
       parts.push(t.provider, providerName(t.provider), t.model_requested, t.effort,
-        t.error, t.failure, t.reason, t.outcome, ...t.models, ...t.feedback);
+        t.error, t.failure, t.reason, t.outcome, ...t.models, ...t.feedback,
+        ...(t.guide ? t.guide.components : []));
     }
     return parts.filter(Boolean).join("\n").toLowerCase();
   }
@@ -153,7 +155,7 @@
       .map((v) => [v, v]), "All models");
     fillSelect("f-effort", uniq(turns.map((t) => t.effort || "default")).map((v) => [v, v]), "All efforts");
     fillSelect("f-state", [...Object.entries(STATES), ["removed", "removed from queue"],
-      ["research", "research runs"]], "All states");
+      ["research", "research runs"], ["mapping", "mapping runs"]], "All states");
   }
 
   function bindFilters() {
@@ -200,9 +202,11 @@
 
   // ---------- summary figures ----------
   function renderStats(rows) {
-    // Research runs are counted in their own figure, not as bodies of work.
+    // Research and mapping runs are counted in their own figures, not as
+    // bodies of work.
+    const mapping = rows.filter((r) => r.item.mapping).flatMap((r) => r.turns);
     const research = rows.filter((r) => r.item.research).flatMap((r) => r.turns);
-    rows = rows.filter((r) => !r.item.research);
+    rows = rows.filter((r) => !aside(r.item));
     const items = rows.map((r) => r.item);
     const turns = rows.flatMap((r) => r.turns);
     const finished = items.filter((i) => i.finished);
@@ -243,6 +247,13 @@
           + research.filter((t) => t.outcome === "failed").length + " failed, "
           + fmtDur(sum(research.map((t) => t.duration_ms)) / 1000) + ", "
           + fmtCost(sum(research.map((t) => t.metrics.cost_micro_usd || 0)))],
+      ["Mapping runs", fmtNum(mapping.length),
+        mapping.filter((t) => t.outcome === "failed").length + " failed, "
+          + fmtDur(sum(mapping.map((t) => t.duration_ms)) / 1000) + ", "
+          + fmtCost(sum(mapping.map((t) => t.metrics.cost_micro_usd || 0)))],
+      ["Guided runs", pct(turns.filter((t) => t.guide && t.guide.components.length).length,
+        turns.filter((t) => t.guide).length),
+        "opened a component guide, of the " + turns.filter((t) => t.guide).length + " given a map"],
     ];
     $("stats").replaceChildren(...stats.map(([label, value, note]) =>
       el("div", { class: "stat" }, el("div", { class: "muted" }, label),
@@ -354,7 +365,7 @@
     draw("c-failures", { counts: true, type: "bar", legend: false, data: { labels: kinds.map((k) => k[0]),
       datasets: [{ label: "Failed runs", backgroundColor: PALETTE[3], data: kinds.map((k) => k[1]) }] } });
 
-    const finished = rows.map((r) => r.item).filter((i) => i.finished && !i.research);
+    const finished = rows.map((r) => r.item).filter((i) => i.finished && !aside(i));
     const bins = [1, 2, 3, 4, 5];
     draw("c-turns-per-item", { counts: true, type: "bar", legend: false, data: {
       labels: bins.map((b) => b === 5 ? "5+" : String(b)),
@@ -419,6 +430,7 @@
 
   function stateCell(item) {
     if (item.research) return el("span", { class: "ok", title: "This project's research runs" }, "research");
+    if (item.mapping) return el("span", { class: "ok", title: "This project's mapping runs" }, "mapping");
     if (item.finished === "merged") return el("span", { class: "ok" }, "merged");
     if (item.finished === "closed") return el("span", { class: "ok" }, "closed");
     const s = item.state ? STATES[item.state] : "removed";
@@ -439,9 +451,18 @@
       + ", weekly " + pctOf(b.weekly) + "→" + pctOf(a.weekly);
   }
 
+  // The component guides the run's agent opened, each a link into the map.
+  function guideCell(item, t) {
+    if (!t.guide) return "–";
+    if (!t.guide.components.length) return el("span", { class: "muted" }, "none opened");
+    return t.guide.components.map((id, i) => [i ? ", " : null,
+      el("a", { title: "Guide as of " + t.guide.commit.slice(0, 10),
+        href: "/map?project=" + encodeURIComponent(item.project) + "#" + encodeURIComponent(id) }, id)]).flat();
+  }
+
   function turnTable(item, turns) {
     const header = ["#", "Why", "Provider", "Model", "Effort", "Started", "Agent / total", "Outcome",
-      "Tokens in / out", "Cost", "Commits, lines", "Tools", "Plan usage"];
+      "Tokens in / out", "Cost", "Commits, lines", "Tools", "Guide", "Plan usage"];
     return el("table", { class: "turns" }, el("tr", {}, header.map((h) => el("th", {}, h))),
       turns.map((t, i) => el("tr", {},
         el("td", {}, i + 1),
@@ -464,6 +485,7 @@
           !t.backfilled && el("a", { class: "pr", title: "Each call in this run, timed",
             href: "/commands#" + new URLSearchParams({ run: item.project + "/" + item.item + "@" + t.started_at }) },
           "timeline")),
+        el("td", { class: "small" }, guideCell(item, t)),
         el("td", { class: "small" }, quotaRange(t)))));
   }
 
@@ -508,10 +530,12 @@
         body.push(el("tr", { class: "detail" }, el("td", { colspan: COLUMNS.length },
           el("div", { class: "muted small" }, item.research
             ? "Research runs on " + item.project + ": " + item.findings + " new findings in all. "
+            : item.mapping ? "Mapping runs on " + item.project + ". "
             : "Queued " + fmtTime(item.queued_at) + " · waited " + fmtDur(item.queue_wait_s) + " to start"
               + (item.finished_at ? " · finished " + fmtTime(item.finished_at) : "")
               + (item.time_to_merge_s != null ? " · merged " + fmtDur(item.time_to_merge_s) + " after the first push" : ""),
-            item.research ? el("a", { href: "/suggestions#research" }, "See the findings") : null),
+            item.research ? el("a", { href: "/suggestions#research" }, "See the findings")
+              : item.mapping ? el("a", { href: "/map?project=" + encodeURIComponent(item.project) }, "See the map") : null),
           stageText(item.stage_s)
             ? el("div", { class: "muted small" }, "Time in stages: " + stageText(item.stage_s)) : null,
           turnTable(item, turns))));
