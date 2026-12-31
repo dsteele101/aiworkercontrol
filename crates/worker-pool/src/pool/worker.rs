@@ -17,6 +17,7 @@ use crate::commands::{CommandRecord, TurnRef};
 use crate::history::{
     Entry, EventKind, FEEDBACK_LIMIT, TurnOutcome, TurnReason, TurnRecord, feedback_kinds,
 };
+use crate::map::GuideReads;
 use crate::status::EVENT_TAIL;
 use crate::suggestions;
 use crate::usage;
@@ -633,6 +634,7 @@ fn turn_record(
         tool_calls: trace.tool_calls,
         commits: trace.commits,
         findings: None,
+        guide: trace.guide.map(GuideReads::into_use),
         lines_added: diff.map(|d| d.added),
         lines_removed: diff.map(|d| d.removed),
         files_changed: diff.map(|d| d.files),

@@ -4,8 +4,9 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use agent_backend::{PlanUsage, Provider};
 use work_queue::{State as ItemState, WorkItem};
 
 use super::import::{issue_body, issue_file};
@@ -21,7 +22,7 @@ use crate::history::{
 use crate::research::{self, Findings, Known, Report};
 use crate::{
     ActiveJob, Activity, FiledIssue, FindingStatus, ItemMeta, PoolError, Project, ProjectFindings,
-    ResearchSpend, git, github, issues,
+    ResearchSpend, agent, git, github, issues,
 };
 
 /// How much of an unreadable report goes in the error.
@@ -53,6 +54,46 @@ pub(super) struct Job {
 struct Ran {
     /// New findings it added.
     added: usize,
+}
+
+/// A finished run made in a scratch worktree, for the work history: research
+/// or mapping, which commit nothing and work no item.
+pub(super) struct ScratchRun<'a> {
+    pub project: &'a Project,
+    /// The item it is recorded under.
+    pub item: &'static str,
+    pub reason: TurnReason,
+    pub config: &'a PoolConfig,
+    pub fallback: bool,
+    pub refunded: bool,
+    pub findings: Option<u32>,
+    /// Why it failed, if it did.
+    pub error: Option<&'a PoolError>,
+    pub started_at: u64,
+    pub elapsed: Duration,
+    pub quota_before: Option<PlanUsage>,
+}
+
+/// The final message of a run made in a scratch worktree by `provider`'s
+/// agent, or why the run failed.
+pub(super) fn concluded(outcome: &agent::Outcome, provider: Provider) -> Result<String, PoolError> {
+    match outcome.halted {
+        Some(Halt::Limit) => return Err(PoolError::ProviderLimit(provider.label())),
+        Some(Halt::TimeLimit(limit)) => return Err(PoolError::TimeLimit(limit.as_secs() / 60)),
+        None => {}
+    }
+    if outcome.succeeded() {
+        return Ok(outcome.summary().unwrap_or_default().to_string());
+    }
+    Err(PoolError::AgentFailed(if outcome.stalled {
+        "stalled: no output and next to no CPU use".to_string()
+    } else {
+        outcome
+            .summary()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&outcome.stderr_tail)
+            .to_string()
+    }))
 }
 
 impl Supervisor {
@@ -519,65 +560,81 @@ impl Shared {
                 .research_backoff
                 .insert(id, Instant::now() + pause);
         }
-        let quota_after = self.lock().usage.get(&provider).cloned();
-        let elapsed = clock.elapsed();
+        self.record_scratch_run(
+            ScratchRun {
+                project: &project,
+                item: RESEARCH_ITEM,
+                reason: TurnReason::Research,
+                config: &config,
+                fallback,
+                refunded,
+                findings: result
+                    .as_ref()
+                    .ok()
+                    .map(|ran| u32::try_from(ran.added).unwrap_or(u32::MAX)),
+                error: result.as_ref().err(),
+                started_at,
+                elapsed: clock.elapsed(),
+                quota_before,
+            },
+            trace,
+        );
+        // The worktree is scratch; one left behind is replaced next time.
+        let _ = git::remove_worktree(&project.repo, &project.worktree_path(&item)).await;
+        self.set_activity(id, Activity::Idle);
+    }
+
+    /// Records a run made in a scratch worktree in the work history.
+    pub(super) fn record_scratch_run(&self, run: ScratchRun<'_>, trace: Trace) {
+        let provider = &run.config.provider;
+        let quota_after = self.lock().usage.get(&provider.provider).cloned();
         let non_empty =
             |s: &Option<String>| s.as_deref().filter(|s| !s.is_empty()).map(str::to_string);
-        let (outcome, findings, failure, error) = match &result {
-            Ok(ran) => (
-                TurnOutcome::Reported,
-                Some(u32::try_from(ran.added).unwrap_or(u32::MAX)),
-                None,
-                None,
-            ),
-            Err(e) => (
-                TurnOutcome::Failed,
-                None,
-                Some(failure_kind(e, trace.stalled).to_string()),
-                Some(e.to_string()),
-            ),
-        };
         let mut metrics = trace.metrics;
         metrics.models.clear();
         self.record_entry(&Entry::Turn(Box::new(TurnRecord {
-            project: project.name.clone(),
-            item: RESEARCH_ITEM.to_string(),
+            project: run.project.name.clone(),
+            item: run.item.to_string(),
             turn: 1,
-            reason: TurnReason::Research,
+            reason: run.reason,
             feedback: Vec::new(),
             feedback_text: None,
             reassessed: false,
             reassessment: None,
-            provider,
-            fallback,
-            model_requested: non_empty(&config.provider.model),
+            provider: provider.provider,
+            fallback: run.fallback,
+            model_requested: non_empty(&provider.model),
             model_reason: None,
             models: trace.models.into_iter().collect(),
-            effort: non_empty(&config.provider.effort),
+            effort: non_empty(&provider.effort),
             queued_at: None,
-            started_at,
-            ended_at: started_at + elapsed.as_secs(),
-            duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            started_at: run.started_at,
+            ended_at: run.started_at + run.elapsed.as_secs(),
+            duration_ms: u64::try_from(run.elapsed.as_millis()).unwrap_or(u64::MAX),
             agent_ms: trace.agent_ms,
-            outcome,
-            failure,
-            error,
+            outcome: if run.error.is_some() {
+                TurnOutcome::Failed
+            } else {
+                TurnOutcome::Reported
+            },
+            failure: run
+                .error
+                .map(|e| failure_kind(e, trace.stalled).to_string()),
+            error: run.error.map(ToString::to_string),
             stalled: trace.stalled,
-            refunded,
+            refunded: run.refunded,
             metrics,
             tool_calls: trace.tool_calls,
             commits: 0,
-            findings,
+            findings: run.findings,
+            guide: None,
             lines_added: None,
             lines_removed: None,
             files_changed: None,
-            quota_before,
+            quota_before: run.quota_before,
             quota_after,
             backfilled: false,
         })));
-        // The worktree is scratch; one left behind is replaced next time.
-        let _ = git::remove_worktree(&project.repo, &project.worktree_path(&item)).await;
-        self.set_activity(id, Activity::Idle);
     }
 
     /// One research run on `project` as `item`, started at `started_at`.
@@ -621,27 +678,8 @@ impl Shared {
             )
             .await?;
         trace.lock().unwrap_or_else(PoisonError::into_inner).stalled = outcome.stalled;
-        match outcome.halted {
-            Some(Halt::Limit) => {
-                return Err(PoolError::ProviderLimit(config.provider.provider.label()));
-            }
-            Some(Halt::TimeLimit(limit)) => return Err(PoolError::TimeLimit(limit.as_secs() / 60)),
-            None => {}
-        }
-        if !outcome.succeeded() {
-            let reason = if outcome.stalled {
-                "stalled: no output and next to no CPU use".to_string()
-            } else {
-                outcome
-                    .summary()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&outcome.stderr_tail)
-                    .to_string()
-            };
-            return Err(PoolError::AgentFailed(reason));
-        }
-        let message = outcome.summary().unwrap_or_default();
-        let report = Report::parse(message).ok_or_else(|| {
+        let message = concluded(&outcome, config.provider.provider)?;
+        let report = Report::parse(&message).ok_or_else(|| {
             PoolError::BadAnswer(format!(
                 "no findings report: {}",
                 cut(message.trim(), BAD_REPORT_CHARS)

@@ -168,7 +168,7 @@ impl Shared {
         let worktree = project.worktree_path(item);
         let branch = Project::branch(item);
         let mut base_note = None;
-        let (prompt, fresh, since) = match kind {
+        let (mut prompt, fresh, since) = match kind {
             Kind::New => {
                 git::prepare_worktree(&project.repo, &project.base_ref, &worktree, &branch)
                     .await
@@ -233,6 +233,10 @@ impl Shared {
             }
         };
 
+        if let Some((section, guides)) = self.guides(project) {
+            prompt.push_str(&section);
+            lock(trace).guide = Some(guides);
+        }
         let log = project.log_path(item);
         let outcome = self
             .run_agent(
@@ -436,7 +440,7 @@ impl Shared {
     }
 
     /// Completes once `provider` goes past a stop level.
-    async fn over_limit(&self, provider: Provider) {
+    pub(super) async fn over_limit(&self, provider: Provider) {
         // Subscribed before the check, so no change in between is missed.
         let mut changed = self.version.subscribe();
         loop {
@@ -508,6 +512,7 @@ impl Shared {
         let spec_dir = std::path::absolute(&project.spec_dir)
             .map_err(PoolError::io("resolve", &project.spec_dir))?;
         let mut extra_dirs = vec![spec_dir];
+        extra_dirs.extend(lock(trace).guide.as_ref().map(|g| g.dir.clone()));
         if project.pr.is_some() {
             let dir = project.pr_draft_dir();
             tokio::fs::create_dir_all(&dir)

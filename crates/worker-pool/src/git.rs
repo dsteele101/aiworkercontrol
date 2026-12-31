@@ -337,6 +337,39 @@ pub(crate) async fn head(worktree: &Path) -> Result<String, PoolError> {
         .to_string())
 }
 
+/// The commit `base` is at, once brought up to date with its remote (see
+/// [`fetch_base`]).
+pub(crate) async fn base_head(repo: &Path, base: &str) -> Result<String, PoolError> {
+    fetch_base(repo, base).await?;
+    let commit = format!("{base}^{{commit}}");
+    Ok(git(repo, &["rev-parse", "--verify", &commit])
+        .await?
+        .trim()
+        .to_string())
+}
+
+/// The files the worktree's `HEAD` holds, relative to its root.
+pub(crate) async fn files(worktree: &Path) -> Result<Vec<String>, PoolError> {
+    let args = ["ls-tree", "-r", "-z", "--name-only", "HEAD"];
+    Ok(names(&git(worktree, &args).await?))
+}
+
+/// The files that differ between `commit` and the worktree's `HEAD`,
+/// relative to its root; a renamed one under both names.
+pub(crate) async fn changed_files(worktree: &Path, commit: &str) -> Result<Vec<String>, PoolError> {
+    let range = format!("{commit}..HEAD");
+    let args = ["diff", "--name-only", "--no-renames", "-z", &range];
+    Ok(names(&git(worktree, &args).await?))
+}
+
+/// The names in git's `-z` output.
+fn names(out: &str) -> Vec<String> {
+    out.split('\0')
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// The commits on the worktree's branch that `base` does not have, newest
 /// first, as `<short hash> <subject>`.
 pub(crate) async fn commits_since(worktree: &Path, base: &str) -> Result<Vec<String>, PoolError> {

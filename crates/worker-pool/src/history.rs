@@ -19,7 +19,7 @@ use work_queue::Queue;
 pub(crate) use summary::window_points;
 pub use summary::{ItemSummary, QuotaSpend, summarize};
 
-use crate::{ItemMeta, PoolError};
+use crate::{GuideUse, ItemMeta, PoolError};
 
 /// The file's name, in the queue's root.
 const HISTORY_FILE: &str = "history.jsonl";
@@ -43,11 +43,17 @@ pub enum TurnReason {
     /// Studying a project in research mode; the run's item is the
     /// project's [`RESEARCH_ITEM`].
     Research,
+    /// Mapping a project; the run's item is the project's [`MAP_ITEM`].
+    Mapping,
 }
 
 /// The item a project's research runs are recorded under. Hidden, so it can
 /// never be a real item's name.
 pub const RESEARCH_ITEM: &str = ".research";
+
+/// The item a project's mapping runs are recorded under. Hidden, like
+/// [`RESEARCH_ITEM`].
+pub const MAP_ITEM: &str = ".map";
 
 /// How a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +65,8 @@ pub enum TurnOutcome {
     Closed,
     /// Committed but not published: needs a person.
     Hold,
-    /// A research run that reported its findings, if any.
+    /// A research run that reported its findings, if any, or a mapping run
+    /// that mapped its project.
     Reported,
     /// The turn failed.
     Failed,
@@ -147,6 +154,10 @@ pub struct TurnRecord {
     /// For a research run that reported, how many new findings it added.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub findings: Option<u32>,
+    /// The component guides the run was given and those its agent opened;
+    /// `None` when its project had no map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<GuideUse>,
     /// Lines the turn added, if it got as far as counting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines_added: Option<u64>,

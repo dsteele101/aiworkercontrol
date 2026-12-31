@@ -70,6 +70,15 @@ an empty `<name>.top` file beside it marks it.
   findings allowed to wait, and the pauses after a failed or fruitless run are
   settings. Every run is in the history, and the Usage page sums up what
   research took of each plan over the last week.
+- **Project map:** the Map page shows what a project is made of: its components,
+  how they depend on each other, a guide to each, and which of them the latest
+  pull requests change, the workers' and everyone else's. An agent draws it
+  when you ask, and a later run only updates what changed. With "Map changes as
+  they land" on, the app does that by itself, at most once an hour while the
+  workers run, whenever the project's base branch has moved on. Once a project
+  has a map, workers are given the list of components and read the guides to the
+  ones their item touches; without one they work as before. The history says
+  which guides each run opened, as far as its tool calls tell.
 - **Safety:** agents that hang are stopped along with their whole process tree,
   and the server listens on loopback only.
 
@@ -165,6 +174,7 @@ spec_dir = "spec/myproject"  # spec files listed in the agent's prompt
 repo = "/home/me/dev/myproject"
 base_ref = "main"            # branches are cut from here
 # setup = "cp $AIWC_REPO/.env $AIWC_WORKTREE/"   # run in each new worktree first
+# auto_map = true            # map changes as they land on base_ref; see the Map page
 
 [projects.pr]                # omit to commit locally without pushing
 push_remote = "origin"       # remote the branch is pushed to

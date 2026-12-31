@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use work_queue::WorkItem;
 
 use crate::{NOTES_FILE, PoolError, Project};
@@ -147,6 +148,18 @@ pub(crate) const WAITING: &str = "- When you start a command in the background, 
      - Never stop, kill or restart a process you did not start, above all \
      AI Worker Control (`aiworkercontrol`) itself, which is running you: killing \
      it ends every agent's run. Stop only what you started, by its own pid.\n";
+
+/// The first JSON object in an agent's final `message` that reads as a `T`.
+/// The agent may have wrapped it in a code fence or put it after some words
+/// of its own.
+pub(crate) fn find_json<T: DeserializeOwned>(message: &str) -> Option<T> {
+    message.match_indices('{').find_map(|(start, _)| {
+        serde_json::Deserializer::from_str(&message[start..])
+            .into_iter::<T>()
+            .next()
+            .and_then(Result::ok)
+    })
+}
 
 /// The list of the project's spec files, by absolute path.
 pub(crate) fn specs_section(project: &Project) -> Result<String, PoolError> {

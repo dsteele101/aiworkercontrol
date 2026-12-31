@@ -4,6 +4,7 @@ mod backfill;
 mod cleanup;
 mod import;
 mod issue_report;
+mod mapping;
 mod model;
 mod research;
 mod review;
@@ -13,6 +14,7 @@ mod trace;
 mod worker;
 
 pub use cleanup::{BranchOutcome, Cleanup};
+pub use mapping::AUTO_MAP_INTERVAL;
 pub use review::ReviewChange;
 
 use std::collections::btree_map::Entry;
@@ -127,6 +129,8 @@ struct Shared {
     notes_lock: Mutex<()>,
     /// Held while a project's research findings are read, changed and saved.
     research_lock: Mutex<()>,
+    /// Held while a project's pull requests are saved beside its map.
+    maps_lock: Mutex<()>,
 }
 
 #[derive(Debug, Default)]
@@ -146,6 +150,8 @@ struct State {
     /// Research findings being opened as issues now, by project and number,
     /// so a second click does not open the same issue twice.
     filing: BTreeSet<(String, u32)>,
+    /// The latest mapping run on each project.
+    maps: BTreeMap<String, mapping::MapRun>,
 }
 
 impl Supervisor {
@@ -182,6 +188,7 @@ impl Supervisor {
                 stages: Mutex::new(stages),
                 notes_lock: Mutex::new(()),
                 research_lock: Mutex::new(()),
+                maps_lock: Mutex::new(()),
             }),
         })
     }

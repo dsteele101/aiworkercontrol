@@ -51,6 +51,9 @@ pub struct Project {
     /// Where to take issues from as new work items; none are when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issues: Option<IssueSource>,
+    /// Whether the project is mapped again as changes land on its base.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_map: bool,
 }
 
 impl Project {
@@ -122,6 +125,7 @@ impl Project {
             env: BTreeMap::new(),
             ignore_comments: Vec::new(),
             issues: None,
+            auto_map: false,
         }
     }
 

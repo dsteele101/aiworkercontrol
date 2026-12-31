@@ -778,6 +778,11 @@ fn timeline(history: &[ItemSummary]) -> Markup {
                                         ": " (found) @if found == 1 { " new finding" } @else { " new findings" }
                                     }
                                 }
+                            } @else if run.reason == TurnReason::Mapping {
+                                span.what title={ "Mapping of " (run.project) " " (verb) } {
+                                    a href={ "/map?project=" (url_encode(&run.project)) } { b { "Mapping of " (run.project) } }
+                                    " " (verb)
+                                }
                             } @else {
                                 span.what title={ (run.project) "/" (run.item) " " (verb) } {
                                     a data-inspect href={ "/?item=" (url_encode(&format!("{}/{}", run.project, run.item))) } {
@@ -801,6 +806,7 @@ fn outcome(run: &TurnRecord) -> (&'static str, &'static str) {
         (TurnOutcome::Review, _) => ("sent for review", "var(--accent)"),
         (TurnOutcome::Closed, _) => ("finished", "var(--ok)"),
         (TurnOutcome::Hold, _) => ("put on hold", "var(--bad)"),
+        (TurnOutcome::Reported, TurnReason::Mapping) => ("finished", "var(--ok)"),
         (TurnOutcome::Reported, _) => ("reported", "var(--ok)"),
         (TurnOutcome::Failed, _) => ("run failed", "var(--warn)"),
     }
@@ -1059,6 +1065,9 @@ fn run_row(run: &TurnRecord, now: u64) -> Markup {
                 (run.provider.label())
                 @if !run.models.is_empty() { " · " (run.models.join(" + ")) }
                 " · " (duration(run.duration_ms / 1000))
+                @if let Some(guide) = run.guide.as_ref().filter(|g| !g.components.is_empty()) {
+                    " · guided by " (guide.components.join(", "))
+                }
                 @if let Some(error) = &run.error { " · " (clip_to(error, 80)) }
             }
         }
@@ -1072,6 +1081,7 @@ fn reason_label(reason: TurnReason) -> &'static str {
         TurnReason::Retry => "Retry",
         TurnReason::Rework => "Rework",
         TurnReason::Research => "Research",
+        TurnReason::Mapping => "Mapping",
     }
 }
 

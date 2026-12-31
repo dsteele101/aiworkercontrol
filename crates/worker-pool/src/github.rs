@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::{FiledIssue, PoolError};
+use crate::map::Pull;
+use crate::{FiledIssue, PoolError, PullState};
 
 /// A pull request's title and description.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +123,54 @@ pub(crate) async fn is_merged(gh: &Path, url: &str) -> Result<bool, PoolError> {
         stderr: format!("unexpected output: {e}"),
     })?;
     Ok(state.get("state").and_then(serde_json::Value::as_str) == Some("MERGED"))
+}
+
+/// How many of a repository's pull requests are placed on its map.
+const PULLS_LIMIT: &str = "50";
+
+/// The latest pull requests of `repo` in any state, newest first, with the
+/// files each changes.
+pub(crate) async fn latest_pulls(gh: &Path, repo: &str) -> Result<Vec<Pull>, PoolError> {
+    let args = [
+        "pr",
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        "all",
+        "--limit",
+        PULLS_LIMIT,
+        "--json",
+        "number,title,url,state,author,headRefName,files",
+    ];
+    let listed = json(&run(gh, &args).await?, repo)?;
+    Ok(listed
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|pr| Pull {
+            number: pr.get("number").and_then(Value::as_u64).unwrap_or(0),
+            title: str_at(pr, "title").to_string(),
+            url: str_at(pr, "url").to_string(),
+            state: match str_at(pr, "state") {
+                "MERGED" => PullState::Merged,
+                "CLOSED" => PullState::Closed,
+                _ => PullState::Open,
+            },
+            author: pr
+                .get("author")
+                .map_or("", |a| str_at(a, "login"))
+                .to_string(),
+            branch: str_at(pr, "headRefName").to_string(),
+            files: pr
+                .get("files")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|f| str_at(f, "path").to_string())
+                .collect(),
+        })
+        .collect())
 }
 
 /// Where a pull request stands.

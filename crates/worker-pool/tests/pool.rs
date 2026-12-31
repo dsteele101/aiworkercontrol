@@ -13,9 +13,9 @@ use work_queue::{Queue, State, WorkItem};
 use worker_pool::{
     Activity, Author, Balancing, BranchOutcome, ClaimOrder, Cleanup,
     DEFAULT_MAX_UNREVIEWED_REWORKS, DEFAULT_STALL_AFTER, DEFAULT_SUGGESTION_RETENTION, FindingKind,
-    FindingStatus, NOTES_FILE, PoolConfig, PoolError, PoolSnapshot, Project, ProjectFindings,
-    ProviderUsage, PullRequests, RESEARCH_ITEM, Research, ReviewChange, Severity, Suggestion,
-    SuggestionStatus, Supervisor, TurnOutcome, TurnReason, UsageLimits,
+    FindingStatus, MAP_ITEM, MapView, NOTES_FILE, PoolConfig, PoolError, PoolSnapshot, Project,
+    ProjectFindings, ProviderUsage, PullRequests, PullState, RESEARCH_ITEM, Research, ReviewChange,
+    Severity, Suggestion, SuggestionStatus, Supervisor, TurnOutcome, TurnReason, UsageLimits,
 };
 
 /// Stands in for `gh`: records its arguments, and answers `pr list`,
@@ -25,7 +25,11 @@ const FAKE_GH: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$@" >> "$here/gh.calls"
 case "$1 $2" in
-  "pr list") echo '[]' ;;
+  "pr list")
+    case "$*" in *"--state all"*)
+      if [ -f "$here/gh.pulls.json" ]; then cat "$here/gh.pulls.json"; exit 0; fi ;;
+    esac
+    echo '[]' ;;
   "pr create")
     if [ -f "$here/gh.fail" ]; then echo 'boom from gh' >&2; exit 1; fi
     echo 'https://github.com/up/repo/pull/7' ;;
@@ -63,6 +67,18 @@ prompt=$(cat)
 echo "$@" >> "$(dirname "$0")/claude.calls"
 echo '{"type":"system","subtype":"init","model":"claude-test-1"}'
 case "$prompt" in
+  *"autonomous mapping agent"*)
+    here=$(dirname "$0")
+    printf '%s' "$prompt" > "$here/map-prompt.txt"
+    if [ -f "$here/map.fail" ]; then
+      echo '{"type":"result","is_error":true,"result":"could not map"}'
+      exit 1
+    fi
+    case "$prompt" in
+      *"The map as it is:"*) echo '{"type":"result","is_error":false,"result":"{\"components\": [{\"id\": \"app\", \"name\": \"App\", \"paths\": [\"app\"], \"summary\": \"Runs it.\", \"depends_on\": [{\"on\": \"docs\", \"why\": \"prints it\"}]}]}"}' ;;
+      *) echo '{"type":"result","is_error":false,"result":"Mapped.\n```json\n{\"overview\": \"One file.\", \"components\": [{\"id\": \"docs\", \"name\": \"Docs\", \"paths\": [\"README\"], \"summary\": \"Says hi.\", \"guide\": \"Keep it short.\"}, {\"id\": \"ghost\", \"name\": \"Ghost\", \"paths\": [\"ghost\"]}]}\n```","total_cost_usd":0.2}' ;;
+    esac
+    exit 0 ;;
   *"autonomous research agent"*"RESEARCH-FAIL"*)
     echo '{"type":"result","is_error":true,"result":"could not research"}'
     exit 1 ;;
@@ -168,6 +184,11 @@ case "$prompt" in
   *REPORTS-USAGE*)
     echo '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.5,"resetsAt":4000000000}}}}'
     echo '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.64,"resetsAt":4000000000},"seven_day":{"utilization":0.09,"resetsAt":4100000000}}}}' ;;
+esac
+case "$prompt" in *READ-GUIDE*)
+  printf '%s' "$prompt" > "$(dirname "$0")/item-prompt.txt"
+  guide=$(printf '%s\n' "$prompt" | sed -n 's/.* Guide: \(.*\/docs\.md\)$/\1/p')
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"g1","name":"Bash","input":{"command":"cat '"$guide"'"}}]}}' ;;
 esac
 draft=$(printf '%s\n' "$prompt" | sed -n 's/.* to \(\/[^:]*\/\.pr\/[^:]*\.md\):.*/\1/p' | head -n 1)
 if [ -n "$draft" ]; then printf 'feat: fix the thing\n\nBody text.\n' > "$draft"; fi
@@ -3947,4 +3968,225 @@ async fn research_skips_unknown_projects_and_ones_with_enough_findings_pending()
     pool.stop();
     wait_for(&pool, |s| s.workers.is_empty()).await;
     assert!(fx.root.join("bin/research-prompt.txt").exists());
+}
+
+/// `demo`'s map once no agent is mapping it.
+async fn mapped(pool: &Supervisor) -> MapView {
+    wait_for(pool, |_| !pool.map("demo").unwrap().mapping).await;
+    pool.map("demo").unwrap()
+}
+
+/// Commits `files` to the fixture's `main`.
+fn commit_files(repo: &Path, files: &[&str]) {
+    for file in files {
+        let path = repo.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "x").unwrap();
+        sh(repo, &["add", file]);
+    }
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    sh(repo, &[&who[..], &["commit", "-qm", "more"]].concat());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_is_mapped_by_hand_and_then_only_updated() {
+    let fx = fixture(&[], 1);
+    let pool = Supervisor::new(Queue::new(fx.root.join("work")), fx.config.clone()).unwrap();
+    let view = pool.map("demo").unwrap();
+    assert!(view.map.is_none() && !view.mapping && view.error.is_none());
+
+    // The pool need not be running.
+    pool.map_project("demo", false).unwrap();
+    assert!(matches!(
+        pool.map_project("demo", false),
+        Err(PoolError::MapRunning)
+    ));
+    let first = mapped(&pool).await.map.unwrap();
+    assert_eq!(first.overview, "One file.");
+    let ids: Vec<_> = first.components.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["docs"], "a component without files is left out");
+    assert_eq!(first.components[0].files, 1);
+    let guide = fx.root.join("work/maps/demo/guide/docs.md");
+    assert!(
+        fs::read_to_string(&guide)
+            .unwrap()
+            .contains("Keep it short.")
+    );
+    assert!(!fx.root.join("repo-worktrees/.map").exists());
+
+    // Nothing changed, so no agent is asked.
+    let prompt = fx.root.join("bin/map-prompt.txt");
+    fs::remove_file(&prompt).unwrap();
+    pool.map_project("demo", false).unwrap();
+    assert_eq!(mapped(&pool).await.map.unwrap(), first);
+    assert!(!prompt.exists());
+
+    // An update is told what changed, and keeps the rest of the map.
+    commit_files(&fx.root.join("repo"), &["app/main.rs"]);
+    pool.map_project("demo", false).unwrap();
+    let second = mapped(&pool).await.map.unwrap();
+    let asked = fs::read_to_string(&prompt).unwrap();
+    assert!(asked.contains("files changed:\n- app/main.rs\n"), "{asked}");
+    assert!(asked.contains(&format!("git diff {}..HEAD", first.commit)));
+    assert_ne!(second.commit, first.commit);
+    let ids: Vec<_> = second.components.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["app", "docs"]);
+    assert_eq!(second.components[0].depends_on[0].on, "docs");
+    assert_eq!(second.overview, "One file.");
+
+    // Mapping afresh starts from nothing.
+    pool.map_project("demo", true).unwrap();
+    let afresh = mapped(&pool).await.map.unwrap();
+    assert_eq!(afresh.components.len(), 1);
+    assert_eq!(afresh.unmapped, 1);
+
+    // The three runs that took an agent are in the history.
+    let history = pool.history().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].item, MAP_ITEM);
+    assert!(history[0].mapping && !history[0].research);
+    assert_eq!(history[0].turns, 3);
+    assert_eq!(history[0].cost_micro_usd, 400_000);
+    assert_eq!(history[0].records[0].reason, TurnReason::Mapping);
+    assert_eq!(history[0].records[0].outcome, TurnOutcome::Reported);
+
+    assert!(matches!(
+        pool.map_project("nope", false),
+        Err(PoolError::UnknownProject(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_mapping_says_why_and_keeps_the_old_map() {
+    let fx = fixture(&[], 1);
+    let pool = Supervisor::new(Queue::new(fx.root.join("work")), fx.config.clone()).unwrap();
+    pool.map_project("demo", false).unwrap();
+    let map = mapped(&pool).await.map.unwrap();
+
+    fs::write(fx.root.join("bin/map.fail"), "").unwrap();
+    pool.map_project("demo", true).unwrap();
+    let view = mapped(&pool).await;
+    assert_eq!(view.error.as_deref(), Some("agent failed: could not map"));
+    assert_eq!(view.map.unwrap(), map);
+    assert_eq!(pool.history().unwrap()[0].failed_turns, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_are_mapped_by_themselves_only_when_asked_for() {
+    let mut fx = fixture(&[], 1);
+    let pool = Supervisor::new(Queue::new(fx.root.join("work")), fx.config.clone()).unwrap();
+    pool.start();
+    assert!(pool.map_changes().await.is_empty());
+    assert!(!pool.map("demo").unwrap().mapping, "not asked for");
+
+    fx.config.projects[0].auto_map = true;
+    pool.stop();
+    pool.set_config(fx.config.clone());
+    assert!(pool.map_changes().await.is_empty());
+    assert!(!pool.map("demo").unwrap().mapping, "the pool is stopped");
+
+    pool.start();
+    assert!(pool.map_changes().await.is_empty());
+    let view = mapped(&pool).await;
+    assert!(view.auto);
+    let map = view.map.unwrap();
+
+    // Changes soon after a run wait for the next one.
+    commit_files(&fx.root.join("repo"), &["app/main.rs"]);
+    assert!(pool.map_changes().await.is_empty());
+    assert_eq!(mapped(&pool).await.map.unwrap(), map);
+    pool.stop();
+
+    // A pool that has not mapped yet catches up with them.
+    let later = Supervisor::new(Queue::new(fx.root.join("work")), fx.config.clone()).unwrap();
+    later.start();
+    assert!(later.map_changes().await.is_empty());
+    assert_eq!(mapped(&later).await.map.unwrap().components.len(), 2);
+    later.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pull_requests_of_workers_and_others_are_placed_on_the_map() {
+    let mut fx = fixture(&[], 1);
+    fx.config.projects[0].pr = Some(PullRequests {
+        push_remote: "fork".into(),
+        repo: "up/repo".into(),
+        base: "main".into(),
+        draft: false,
+    });
+    let pulls = fx.root.join("bin/gh.pulls.json");
+    fs::write(
+        &pulls,
+        r#"[{"number":9,"title":"fix: greet","url":"https://github.com/up/repo/pull/9","state":"OPEN",
+             "author":{"login":"me"},"headRefName":"ai/greet","files":[{"path":"README"},{"path":"new.txt"}]},
+            {"number":8,"title":"docs: say more","url":"https://github.com/up/repo/pull/8","state":"MERGED",
+             "author":{"login":"maint"},"headRefName":"more","files":[{"path":"README"}]}]"#,
+    )
+    .unwrap();
+    let pool = Supervisor::new(Queue::new(fx.root.join("work")), fx.config.clone()).unwrap();
+    assert!(pool.map_changes().await.is_empty());
+    assert!(
+        !fx.root.join("bin/gh.calls").exists(),
+        "nothing to place them on"
+    );
+
+    pool.map_project("demo", false).unwrap();
+    let view = mapped(&pool).await;
+    assert_eq!(view.pulls.len(), 2);
+    let (ours, theirs) = (&view.pulls[0], &view.pulls[1]);
+    assert!(ours.from_worker && !theirs.from_worker);
+    assert_eq!(
+        (ours.state, theirs.state),
+        (PullState::Open, PullState::Merged)
+    );
+    assert_eq!(ours.components, ["docs"]);
+    assert_eq!(ours.unmapped, 1);
+    assert_eq!(theirs.components, ["docs"]);
+
+    // They are read again without mapping again.
+    fs::write(&pulls, "[]").unwrap();
+    assert!(pool.map_changes().await.is_empty());
+    assert!(pool.map("demo").unwrap().pulls.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn items_are_guided_by_the_map_and_the_history_says_by_which_parts() {
+    let fx = fixture(&[("before.txt", "READ-GUIDE")], 1);
+    let queue = Queue::new(fx.root.join("work"));
+    let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
+    let guide_of = |item: &str| {
+        let history = pool.history().unwrap();
+        let summary = history.iter().find(|s| s.item == item).unwrap();
+        summary.records[0].guide.clone()
+    };
+    let prompt = || fs::read_to_string(fx.root.join("bin/item-prompt.txt")).unwrap();
+    let closed = |n: usize| {
+        let queue = queue.clone();
+        move |s: &PoolSnapshot| queue.list(State::Closed).unwrap().len() == n && idle(s)
+    };
+
+    // Without a map, items run as they always did.
+    pool.start();
+    wait_for(&pool, closed(1)).await;
+    assert!(!prompt().contains("project-map"));
+    assert_eq!(guide_of("before.txt"), None);
+
+    pool.map_project("demo", false).unwrap();
+    let map = mapped(&pool).await.map.unwrap();
+    for (file, body) in [("reads.txt", "READ-GUIDE"), ("skips.txt", "do it")] {
+        fs::write(fx.root.join("work/open/demo").join(file), body).unwrap();
+    }
+    wait_for(&pool, closed(3)).await;
+    pool.stop();
+
+    let guide = fx.root.join("work/maps/demo/guide/docs.md");
+    let listed = format!("- Docs (README): Says hi. Guide: {}\n", guide.display());
+    assert!(prompt().contains(&listed), "{}", prompt());
+    let used = guide_of("reads.txt").unwrap();
+    assert_eq!(used.components, ["docs"]);
+    assert_eq!(used.commit, map.commit);
+    assert!(guide_of("skips.txt").unwrap().components.is_empty());
+    // The guides are within the agent's reach.
+    let calls = fs::read_to_string(fx.root.join("bin/claude.calls")).unwrap();
+    assert!(calls.contains(&guide.parent().unwrap().display().to_string()));
 }

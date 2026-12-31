@@ -11,6 +11,7 @@ use crate::{Level, Notice};
 
 mod commands;
 mod dashboard;
+mod map;
 mod settings;
 mod suggestions;
 mod usage;
@@ -18,6 +19,7 @@ mod work;
 
 pub(crate) use commands::commands;
 pub(crate) use dashboard::dashboard;
+pub(crate) use map::map;
 pub(crate) use settings::settings;
 pub(crate) use suggestions::{notes, suggestions};
 pub(crate) use usage::usage;
@@ -33,9 +35,10 @@ try{var t=localStorage.getItem('theme');if(t)d.dataset.theme=t;\
 if(localStorage.getItem('nav')==='collapsed')d.classList.add('nav-collapsed');}catch(e){}})();";
 
 /// The sidebar's links: path, page key, label and icon.
-const NAV: [(&str, &str, &str, &str); 7] = [
+const NAV: [(&str, &str, &str, &str); 8] = [
     ("/", "dashboard", "Dashboard", "grid"),
     ("/work", "work", "Work", "import"),
+    ("/map", "map", "Map", "map"),
     ("/usage", "usage", "Usage", "gauge"),
     ("/history", "history", "History", "history"),
     ("/commands", "commands", "Commands", "terminal"),
@@ -141,6 +144,9 @@ fn icon(name: &str) -> Markup {
         }
         "history" => {
             r#"<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4v4.5H8"/><path d="M12 7.5V12l3 2"/>"#
+        }
+        "map" => {
+            r#"<rect x="8.5" y="3.5" width="7" height="5" rx="1.2"/><rect x="3" y="15.5" width="7" height="5" rx="1.2"/><rect x="14" y="15.5" width="7" height="5" rx="1.2"/><path d="M12 8.5V12M6.5 15.5V12h11v3.5"/>"#
         }
         "bulb" => {
             r#"<path d="M9 18h6"/><path d="M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z"/>"#

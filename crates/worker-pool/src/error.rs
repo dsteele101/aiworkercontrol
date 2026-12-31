@@ -178,6 +178,12 @@ pub enum PoolError {
     /// The notes file was changed while the agent compacted it.
     #[error("the notes changed while the agent compacted them; try again")]
     NotesChanged,
+    /// The project is already being mapped.
+    #[error("the project is already being mapped")]
+    MapRunning,
+    /// No provider can run a mapping agent now, and why.
+    #[error("no provider can run now: {0}")]
+    MapBlocked(String),
     /// The evaluating agent's answer was not the JSON it was asked for.
     #[error("the agent's answer could not be read: {0}")]
     BadAnswer(String),
