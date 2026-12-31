@@ -9,12 +9,13 @@ mod layout;
 mod markdown;
 mod pdf;
 
-use worker_pool::{Component, MappedPull, ProjectMap, PullState};
+use worker_pool::{Component, MapHistory, MappedPull, ProjectMap, PullState};
 
 /// The file format of an exported project map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExportFormat {
-    /// A self-contained HTML document with an inline SVG dependency graph.
+    /// A self-contained HTML document with an inline SVG dependency graph and
+    /// an animated view of how the map changed over time.
     Html,
     /// A print-ready multi-page PDF document with a vector dependency graph.
     Pdf,
@@ -60,15 +61,17 @@ pub(crate) struct ExportedMap {
     pub(crate) body: Vec<u8>,
 }
 
-/// Exports `map` (and its associated `pulls`) for `project` in `format`.
+/// Exports `map` (and its associated `pulls`) in `format`. `history` has the
+/// project and the versions the map went through, which the HTML shows.
 pub(crate) fn export(
-    project: &str,
     map: &ProjectMap,
     pulls: &[MappedPull],
+    history: &MapHistory,
     format: ExportFormat,
 ) -> ExportedMap {
+    let project = history.project.as_str();
     let body = match format {
-        ExportFormat::Html => html::render(project, map, pulls),
+        ExportFormat::Html => html::render(map, pulls, history),
         ExportFormat::Pdf => pdf::render(project, map, pulls),
         ExportFormat::Markdown => markdown::render(project, map, pulls),
     };

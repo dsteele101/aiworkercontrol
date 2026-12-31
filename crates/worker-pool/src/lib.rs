@@ -80,7 +80,10 @@ pub use history::{
 };
 pub use issues::{IssueOrder, IssueSource};
 pub use limits::{ProviderLimits, Span, StopHit, UsageLimits};
-pub use map::{Component, Dependency, GuideUse, MapView, MappedPull, ProjectMap, PullState};
+pub use map::{
+    Component, Dependency, GuideUse, MapHistory, MapRevision, MapView, MappedPull, ProjectMap,
+    PullState,
+};
 pub use meta::ItemMeta;
 pub use pool::{
     AUTO_MAP_INTERVAL, BranchOutcome, Cleanup, DEFAULT_MAX_UNREVIEWED_REWORKS, DEFAULT_STALL_AFTER,

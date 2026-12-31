@@ -14,7 +14,7 @@ dashboard shows worker progress and holds the settings.
 | `work/usage.json` | Each provider's latest reported plan usage (git-ignored) |
 | `work/suggestions/<project>.json` | Suggested improvements to a project's agent instructions, and every version of its notes file (git-ignored) |
 | `work/research/<project>.json` | Findings from workers in research mode, waiting to be made work items or rejected (git-ignored) |
-| `work/maps/<project>/` | A project's map: its components (`map.json`), a guide to each for the agents (`guide/`), and the latest pull requests (`pulls.json`) (git-ignored) |
+| `work/maps/<project>/` | A project's map: its components (`map.json`), a guide to each for the agents (`guide/`), the latest pull requests (`pulls.json`), and the map's earlier versions (`history/`) (git-ignored) |
 | `work/history.jsonl` | Append-only ledger of every agent run and item event; research and mapping runs are under each project's `.research` and `.map` items (git-ignored) |
 | `work/commands.jsonl` | Append-only log of every tool call an agent made, timed, for debugging (git-ignored) |
 | `spec/<project>/` | Per-project spec files handed to the agents, including `AGENT-NOTES.md`, the suggestions the user accepted (git-ignored) |

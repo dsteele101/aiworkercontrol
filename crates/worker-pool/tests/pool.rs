@@ -4098,6 +4098,16 @@ async fn a_project_is_mapped_by_hand_and_then_only_updated() {
     assert_eq!(afresh.components.len(), 1);
     assert_eq!(afresh.unmapped, 1);
 
+    // Each version of the map is kept.
+    let versions = pool.map_history("demo").unwrap();
+    let sizes: Vec<_> = versions
+        .revisions
+        .iter()
+        .map(|r| r.components.len())
+        .collect();
+    assert_eq!(sizes, [1, 2, 1]);
+    assert_eq!(versions.revisions[1].commit, second.commit);
+
     // The three runs that took an agent are in the history.
     let history = pool.history().unwrap();
     assert_eq!(history.len(), 1);

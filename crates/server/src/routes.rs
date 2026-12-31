@@ -42,6 +42,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/commands.json", get(commands_json))
         .route("/map", get(map_page))
         .route("/map.json", get(map_json))
+        .route("/map/history.json", get(map_history_json))
         .route("/map/export", get(map_export))
         .route("/map/run", post(run_map))
         .route("/map/auto", post(set_auto_map))
@@ -253,6 +254,20 @@ async fn map_json(State(app): State<AppState>, Query(q): Query<MapQuery>) -> Res
     }
 }
 
+/// The versions a project's map has gone through, for the map page to draw.
+async fn map_history_json(State(app): State<AppState>, Query(q): Query<MapQuery>) -> Response {
+    match app
+        .pool()
+        .map_history(q.project.as_deref().unwrap_or_default())
+    {
+        Ok(history) => axum::Json(history).into_response(),
+        Err(e @ PoolError::UnknownProject(_)) => {
+            (StatusCode::NOT_FOUND, e.to_string()).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 struct MapExportQuery {
     #[serde(default)]
@@ -286,7 +301,11 @@ async fn map_export(State(app): State<AppState>, Query(q): Query<MapExportQuery>
         )
             .into_response();
     };
-    let exported = crate::map_export::export(&view.project, map, &view.pulls, format);
+    let history = match app.pool().map_history(project) {
+        Ok(history) => history,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let exported = crate::map_export::export(map, &view.pulls, &history, format);
     let disposition = format!("attachment; filename=\"{}\"", exported.filename);
     (
         [
@@ -368,6 +387,9 @@ async fn static_file(Path(name): Path<String>) -> Response {
         "history.js" => (include_bytes!("../assets/history.js"), JS),
         "commands.js" => (include_bytes!("../assets/commands.js"), JS),
         "map.js" => (include_bytes!("../assets/map.js"), JS),
+        "map_history.js" => (include_bytes!("../assets/map_history.js"), JS),
+        "map_history.css" => (include_bytes!("../assets/map_history.css"), CSS),
+        "d3.min.js" => (include_bytes!("../assets/d3.min.js"), JS),
         "fallbacks.js" => (include_bytes!("../assets/fallbacks.js"), JS),
         "limits.js" => (include_bytes!("../assets/limits.js"), JS),
         "claude.svg" => (include_bytes!("../assets/providers/claude.svg"), SVG),
