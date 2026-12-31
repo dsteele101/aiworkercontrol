@@ -62,6 +62,8 @@ struct QueueRow<'a> {
     max_turns: u32,
     /// Seconds since the item last changed state.
     age: Option<u64>,
+    /// When the item was moved to the top of the queue, if it is open and was.
+    top: Option<SystemTime>,
 }
 
 impl QueueRow<'_> {
@@ -220,6 +222,9 @@ fn queue_row<'a>(
         job,
         max_turns,
         age,
+        top: (state == ItemState::Open)
+            .then(|| app.pool().queue().moved_to_top_at(item))
+            .flatten(),
     }
 }
 
@@ -527,7 +532,7 @@ fn group(
         // Most recently closed first.
         rows.sort_by_key(|r| r.age.unwrap_or(u64::MAX));
     } else {
-        rows.sort_by_key(|r| (r.rank, Reverse(r.meta.turns)));
+        rows.sort_by_key(|r| (r.rank, Reverse(r.top), Reverse(r.meta.turns)));
     }
     let shown = if key == "attention" || rows.len() <= GROUP_ROWS {
         rows.len()
@@ -736,7 +741,14 @@ fn actions(r: &QueueRow, full: bool) -> Markup {
                     }
                 }
             }
-            ItemState::Open | ItemState::InProgress => {
+            ItemState::Open => {
+                form.inline method="post" action="/top" {
+                    (hidden)
+                    button.sm title="Work on it before every other queued item. Requested changes on items in review still go first" { "Move to top" }
+                }
+                @if full && r.meta.turns > 0 { (result) }
+            }
+            ItemState::InProgress => {
                 @if full && r.meta.turns > 0 { (result) }
             }
         }

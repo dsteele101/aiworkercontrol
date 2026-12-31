@@ -1,8 +1,10 @@
 //! The queue itself: listing items and moving them between states.
 
+use std::cmp::Reverse;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -12,8 +14,11 @@ use crate::{QueueError, State, WorkItem};
 pub const RESULT_SUFFIX: &str = ".result.md";
 /// Suffix of an item's metadata file, kept by whoever runs the queue.
 pub const META_SUFFIX: &str = ".meta.json";
+/// Suffix of the empty file that marks an item as moved to the top of the
+/// queue. Its modification time is when that was.
+const TOP_SUFFIX: &str = ".top";
 /// Files that sit beside an item and move with it.
-const SIDECARS: [&str; 2] = [RESULT_SUFFIX, META_SUFFIX];
+const SIDECARS: [&str; 3] = [RESULT_SUFFIX, META_SUFFIX, TOP_SUFFIX];
 
 /// The order in which open items are claimed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +154,30 @@ impl Queue {
         self.add(State::Open, item, body)
     }
 
+    /// Moves an open `item` to the top of the queue: it is claimed before
+    /// every other open item, whatever the [`ClaimOrder`], until another is
+    /// moved above it. It keeps its place if a run fails and it returns to
+    /// `open`, and loses it on reaching any later state. Returns false if
+    /// `item` is not open.
+    pub fn move_to_top(&self, item: &WorkItem) -> Result<bool, QueueError> {
+        if !self.list(State::Open)?.contains(item) {
+            return Ok(false);
+        }
+        let path = self.sidecar_path(State::Open, item, TOP_SUFFIX);
+        fs::File::create(&path)
+            .and_then(|f| f.set_modified(SystemTime::now()))
+            .map_err(QueueError::io("write", path))?;
+        Ok(true)
+    }
+
+    /// When the open `item` was [moved to the top](Self::move_to_top) of the
+    /// queue, if it was. The latest is claimed first.
+    pub fn moved_to_top_at(&self, item: &WorkItem) -> Option<SystemTime> {
+        fs::metadata(self.sidecar_path(State::Open, item, TOP_SUFFIX))
+            .and_then(|m| m.modified())
+            .ok()
+    }
+
     /// Claims the first open item for which `skip` returns false, moving it to
     /// `inprogress`. Returns `None` when there is nothing left to claim.
     ///
@@ -161,7 +190,8 @@ impl Queue {
         self.claim_next_by(ClaimOrder::Alphanumeric, skip)
     }
 
-    /// [`claim_next`](Self::claim_next), taking open items in `order`.
+    /// [`claim_next`](Self::claim_next), taking open items in `order`, after
+    /// any [moved to the top](Self::move_to_top) of the queue.
     /// Items with the same modification time fall back to name order.
     pub fn claim_next_by(
         &self,
@@ -186,6 +216,7 @@ impl Queue {
             });
             items = aged.into_iter().map(|(_, item)| item).collect();
         }
+        items.sort_by_cached_key(|item| Reverse(self.moved_to_top_at(item)));
         for item in items {
             if skip(&item) {
                 continue;
@@ -259,7 +290,12 @@ impl Queue {
         fs::rename(&src, &dst).map_err(QueueError::io("move", src))?;
         for suffix in SIDECARS {
             let src = self.sidecar_path(from, item, suffix);
-            match fs::rename(&src, self.sidecar_path(to, item, suffix)) {
+            let moved = if suffix == TOP_SUFFIX && !matches!(to, State::Open | State::InProgress) {
+                fs::remove_file(&src)
+            } else {
+                fs::rename(&src, self.sidecar_path(to, item, suffix))
+            };
+            match moved {
                 Err(e) if e.kind() != ErrorKind::NotFound => {
                     return Err(QueueError::io("move", src)(e));
                 }
@@ -391,6 +427,50 @@ mod tests {
         assert_eq!(claim(ClaimOrder::Fifo), "b.txt");
         assert_eq!(claim(ClaimOrder::Lifo), "a.txt");
         assert_eq!(claim(ClaimOrder::Alphanumeric), "c.txt");
+    }
+
+    #[test]
+    fn items_moved_to_the_top_are_claimed_first_in_any_order() {
+        for order in ClaimOrder::ALL {
+            let (_dir, queue) = queue_with(&[
+                "open/p/a.txt",
+                "open/p/b.txt",
+                "open/p/c.txt",
+                "open/p/d.txt",
+            ]);
+            for file in ["c.txt", "b.txt"] {
+                assert!(queue.move_to_top(&WorkItem::new("p", file)).unwrap());
+            }
+            assert_eq!(queue.list(State::Open).unwrap().len(), 4);
+            let claim = || queue.claim_next_by(order, |_| false).unwrap().unwrap().file;
+            assert_eq!([claim(), claim()], ["b.txt", "c.txt"], "{order:?}");
+        }
+    }
+
+    #[test]
+    fn an_item_keeps_its_place_at_the_top_until_it_is_done() {
+        let (dir, queue) = queue_with(&["open/p/a.txt", "open/p/b.txt"]);
+        let item = WorkItem::new("p", "b.txt");
+        queue.move_to_top(&item).unwrap();
+        let claim = || queue.claim_next(|_| false).unwrap().unwrap();
+        assert_eq!(claim(), item);
+        queue.release(&item).unwrap();
+        assert_eq!(claim(), item);
+
+        queue
+            .transition(&item, State::InProgress, State::Hold)
+            .unwrap();
+        assert!(!dir.path().join("inprogress/p/b.top").exists());
+        queue.transition(&item, State::Hold, State::Open).unwrap();
+        assert_eq!(queue.moved_to_top_at(&item), None);
+        assert_eq!(claim().file, "a.txt");
+    }
+
+    #[test]
+    fn only_an_open_item_moves_to_the_top() {
+        let (dir, queue) = queue_with(&["inprogress/p/a.txt"]);
+        assert!(!queue.move_to_top(&WorkItem::new("p", "a.txt")).unwrap());
+        assert!(!dir.path().join("open").exists());
     }
 
     #[test]
