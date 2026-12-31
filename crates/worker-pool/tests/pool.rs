@@ -2748,7 +2748,7 @@ async fn a_rework_builds_on_what_a_maintainer_pushed_to_its_branch() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rework_replays_commits_that_never_reached_the_pull_request() {
+async fn a_rework_keeps_commits_that_never_reached_the_pull_request() {
     let mut fx = fixture(&[("good.txt", "Fix it")], 1);
     let bare = with_pull_requests(&mut fx);
     with_committer(&fx);
@@ -2785,12 +2785,186 @@ async fn a_rework_replays_commits_that_never_reached_the_pull_request() {
 
     let meta = pool.meta(State::InReview, &item).unwrap();
     assert_eq!(meta.hold_reason, None);
-    // The unpushed commit was replayed on top of the maintainer's, and the
-    // rework went on top of both.
+    // The unpushed commit was merged with the maintainer's, and the rework
+    // went on top of both.
     assert_eq!(
-        git_out(&bare, &["log", "--format=%s", "-4", "ai/good"]),
-        "fix: address review\nchore: unpushed\ndocs: maintainer fixup\nfix: the thing"
+        git_out(&bare, &["log", "--format=%s", "-2", "ai/good"]),
+        "fix: address review\nchore: merge the pull request's branch"
     );
+    assert_eq!(
+        pushed_beyond_main(&fx, &bare),
+        [
+            "chore: unpushed",
+            "docs: maintainer fixup",
+            "fix: address review",
+            "fix: the thing"
+        ]
+    );
+}
+
+/// Commits `subject` on the target repository's `main`, whose changes a
+/// rework merges into its branch.
+fn move_main(fx: &Fixture, subject: &str) {
+    let repo = fx.root.join("repo");
+    sh(&repo, &["commit", "-q", "--allow-empty", "-m", subject]);
+}
+
+/// The subjects of what `ai/good` in the `bare` fork has that `main` does
+/// not, merges left out, in alphabetical order.
+fn pushed_beyond_main(fx: &Fixture, bare: &Path) -> Vec<String> {
+    let main = git_out(&fx.root.join("repo"), &["rev-parse", "main"]);
+    let args = ["log", "--no-merges", "--format=%s", "ai/good", "--not"];
+    let log = git_out(bare, &[&args[..], &[main.as_str()]].concat());
+    let mut subjects: Vec<_> = log.lines().map(str::to_string).collect();
+    subjects.sort();
+    subjects
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_keeps_an_unpushed_base_merge_as_a_merge() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    let bare = with_pull_requests(&mut fx);
+    with_committer(&fx);
+    let (pool, item, _) = reviewed_item(&fx).await;
+    let fixup = push_as_maintainer(&fx, &bare, "ai/good");
+    // An earlier rework merged the base and committed, and neither reached
+    // the pull request.
+    move_main(&fx, "feat: main moves");
+    let worktree = fx.root.join("repo-worktrees/good");
+    sh(
+        &worktree,
+        &["merge", "-q", "-m", "chore: merge main", "main"],
+    );
+    sh(
+        &worktree,
+        &["commit", "-q", "--allow-empty", "-m", "chore: unpushed"],
+    );
+    request_changes(&fx, &fixup);
+
+    pool.check_reviews().await.unwrap();
+    pool.start();
+    let queue = pool.queue().clone();
+    wait_for(&pool, |s| {
+        idle(s)
+            && queue.list(State::InReview).unwrap().len() == 1
+            && pool.meta(State::InReview, &item).unwrap().turns == 2
+    })
+    .await;
+    pool.stop();
+
+    // The base's commit is on the branch as itself, not as a copy.
+    assert_eq!(
+        pushed_beyond_main(&fx, &bare),
+        [
+            "chore: unpushed",
+            "docs: maintainer fixup",
+            "fix: address review",
+            "fix: the thing"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_that_merged_the_base_is_merged_with_a_push_made_during_it() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    let bare = with_pull_requests(&mut fx);
+    with_committer(&fx);
+    let (pool, item, head) = reviewed_item(&fx).await;
+    move_main(&fx, "feat: main moves");
+    request_changes(&fx, &head);
+    push_during_rework(&fx, &bare, None);
+
+    pool.check_reviews().await.unwrap();
+    pool.start();
+    let queue = pool.queue().clone();
+    wait_for(&pool, |s| {
+        idle(s)
+            && queue.list(State::InReview).unwrap().len() == 1
+            && pool.meta(State::InReview, &item).unwrap().turns == 2
+    })
+    .await;
+    pool.stop();
+
+    assert_eq!(
+        pushed_beyond_main(&fx, &bare),
+        [
+            "docs: maintainer fixup",
+            "fix: address review",
+            "fix: the thing"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn merges_no_rework_added_to_are_not_pushed() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    let bare = with_pull_requests(&mut fx);
+    with_committer(&fx);
+    let (pool, item, _) = reviewed_item(&fx).await;
+    let fixup = push_as_maintainer(&fx, &bare, "ai/good");
+    // All an earlier rework left is a merge of the base.
+    move_main(&fx, "feat: main moves");
+    let worktree = fx.root.join("repo-worktrees/good");
+    sh(
+        &worktree,
+        &["merge", "-q", "-m", "chore: merge main", "main"],
+    );
+    comment_on(&fx, &fixup, "ALREADY-ADDRESSED");
+
+    pool.check_review(&item).await.unwrap();
+    pool.start();
+    let queue = pool.queue().clone();
+    wait_for(&pool, |s| {
+        idle(s)
+            && queue.list(State::InReview).unwrap().len() == 1
+            && pool.meta(State::InReview, &item).unwrap().turns == 2
+    })
+    .await;
+    pool.stop();
+
+    let meta = pool.meta(State::InReview, &item).unwrap();
+    assert_eq!(meta.pushed_head.as_deref(), Some(fixup.as_str()));
+    assert_eq!(git_out(&bare, &["rev-parse", "ai/good"]), fixup);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unpushed_commits_that_conflict_with_the_pull_request_hold_the_item() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    let bare = with_pull_requests(&mut fx);
+    with_committer(&fx);
+    let (pool, item, _) = reviewed_item(&fx).await;
+    push_as_maintainer(&fx, &bare, "ai/good");
+    let clone = fx.root.join("maintainer");
+    let worktree = fx.root.join("repo-worktrees/good");
+    for (dir, line) in [(&clone, "maintained"), (&worktree, "unpushed")] {
+        fs::write(dir.join("fixed.txt"), format!("{line}\n")).unwrap();
+        sh(dir, &["add", "fixed.txt"]);
+        let name = ["-c", "user.name=m", "-c", "user.email=m@example.com"];
+        sh(dir, &[&name[..], &["commit", "-q", "-m", line]].concat());
+    }
+    sh(&clone, &["push", "-q", "origin", "ai/good"]);
+    request_changes(&fx, &git_out(&clone, &["rev-parse", "HEAD"]));
+
+    pool.check_reviews().await.unwrap();
+    pool.start();
+    let queue = pool.queue().clone();
+    wait_for(&pool, |s| {
+        idle(s) && queue.list(State::Hold).unwrap().len() == 1
+    })
+    .await;
+    pool.stop();
+
+    let reason = pool.meta(State::Hold, &item).unwrap().hold_reason.unwrap();
+    assert!(
+        reason.contains("commits that were never pushed, and they conflict"),
+        "{reason}"
+    );
+    // The branch is as it was, not mid-merge.
+    assert_eq!(
+        git_out(&worktree, &["log", "-1", "--format=%s"]),
+        "unpushed"
+    );
+    assert_eq!(git_out(&worktree, &["status", "--porcelain"]), "");
 }
 
 /// Has a maintainer push a commit onto `ai/good` in the `bare` fork while
@@ -2817,8 +2991,7 @@ fn push_during_rework(fx: &Fixture, bare: &Path, line: Option<&str>) {
     .unwrap();
 }
 
-/// Gives the target repository a committer, which replaying a rework's
-/// commits needs.
+/// Gives the target repository a committer, which merging needs.
 fn with_committer(fx: &Fixture) {
     let repo = fx.root.join("repo");
     sh(&repo, &["config", "user.name", "t"]);
@@ -2826,7 +2999,7 @@ fn with_committer(fx: &Fixture) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rework_is_replayed_onto_what_a_maintainer_pushed_during_it() {
+async fn a_rework_is_merged_with_what_a_maintainer_pushed_during_it() {
     let mut fx = fixture(&[("good.txt", "Fix it")], 1);
     let bare = with_pull_requests(&mut fx);
     with_committer(&fx);
@@ -2847,18 +3020,22 @@ async fn a_rework_is_replayed_onto_what_a_maintainer_pushed_during_it() {
 
     let meta = pool.meta(State::InReview, &item).unwrap();
     assert_eq!(meta.hold_reason, None);
-    // The rework went on top of the maintainer's commit, which stays.
+    // The rework was merged with the maintainer's commit, which stays.
     let pushed = git_out(&bare, &["rev-parse", "ai/good"]);
     assert_eq!(meta.pushed_head.as_deref(), Some(pushed.as_str()));
     assert_eq!(
-        git_out(&bare, &["log", "--format=%s", "-3", "ai/good"]),
-        "fix: address review\ndocs: maintainer fixup\nfix: the thing"
+        pushed_beyond_main(&fx, &bare),
+        [
+            "docs: maintainer fixup",
+            "fix: address review",
+            "fix: the thing"
+        ]
     );
-    // The report lists the rework's commit as it was pushed.
+    // The report lists the commits as they were pushed.
     let result = fs::read_to_string(fx.root.join("work/inreview/demo/good.result.md")).unwrap();
     let short = git_out(&bare, &["rev-parse", "--short", "ai/good"]);
     assert!(
-        result.contains(&format!("- {short} fix: address review")),
+        result.contains(&format!("- {short} chore: merge the pull request's branch")),
         "{result}"
     );
 }
@@ -2888,7 +3065,7 @@ async fn a_rework_that_conflicts_with_a_push_made_during_it_is_held() {
         "{reason}"
     );
     // The maintainer's commit was not replaced, and the worktree is left
-    // with the rework's commit, not mid-rebase.
+    // with the rework's commit, not mid-merge.
     assert_eq!(
         git_out(&bare, &["log", "--format=%s", "-1", "ai/good"]),
         "docs: maintainer fixup"

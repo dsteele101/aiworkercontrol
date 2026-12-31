@@ -68,13 +68,20 @@ pub(super) fn cut(text: &str, limit: usize) -> String {
 /// Brings a rework's worktree up to its pull request's branch, just fetched,
 /// and checks that it then holds `pushed_head`, the head the feedback is
 /// about. Commits the worktree has that never reached the pull request (a
-/// push that failed) are replayed on top of it. Returns why the rework cannot
-/// go ahead, if it cannot: the replay conflicts, or the head is not on the
-/// branch.
+/// push that failed) are merged with it. Returns why the rework cannot go
+/// ahead, if it cannot: the merge conflicts or cannot be made, or the head is
+/// not on the branch.
 async fn catch_up(worktree: &Path, pushed_head: &str) -> Result<Option<String>, PoolError> {
-    if let Err(e) = git::merge_fetched(worktree).await {
-        let replayed = git::rebase_onto_fetched(worktree).await;
-        if !matches!(replayed, Ok(true)) {
+    match git::merge_fetched(worktree).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return Ok(Some(
+                "its worktree has commits that were never pushed, and they conflict with the \
+                 pull request's branch"
+                    .to_string(),
+            ));
+        }
+        Err(e) => {
             return Ok(Some(format!(
                 "its branch cannot be brought up to the pull request's: {e}"
             )));
@@ -89,10 +96,9 @@ async fn catch_up(worktree: &Path, pushed_head: &str) -> Result<Option<String>, 
 }
 
 /// Pushes a rework to `pr_branch`, the pull request's branch, without
-/// replacing anything on it. When others pushed to it during the run, the
-/// rework's commits are replayed on top of theirs and pushed again; when
-/// they conflict, nothing is pushed. Returns whether the commits were
-/// replayed, which gives them new hashes.
+/// replacing anything on it. When others pushed to it during the run, their
+/// commits are merged into the rework's and it is pushed again; when they
+/// conflict, nothing is pushed. Returns whether there was such a merge.
 async fn push_rework(
     repo: &Path,
     pr: &PullRequests,
@@ -109,7 +115,7 @@ async fn push_rework(
     if git::contains(worktree, "FETCH_HEAD").await? {
         return Err(rejected);
     }
-    if !git::rebase_onto_fetched(worktree).await? {
+    if !git::merge_fetched(worktree).await? {
         return Err(PoolError::PushConflict(pr_branch.to_string()));
     }
     git::push_ahead(worktree, &pr.push_remote, branch, pr_branch).await?;
@@ -199,9 +205,9 @@ impl Shared {
                 // item was cut. A merge that cannot be made does not stop the
                 // rework: it is no worse off than before.
                 let mut since = pushed_head.clone();
-                // A base merge left by an earlier rework that changed nothing
-                // is not this run's work.
-                if git::only_base_merges(&worktree, &since, &project.base_ref).await? {
+                // Merges left by an earlier rework that changed nothing, or
+                // just made to catch up, are not this run's work.
+                if git::only_own_merges(&worktree, &since, &project.base_ref).await? {
                     since = git::head(&worktree).await?;
                 }
                 match git::merge_base(&worktree, &project.base_ref).await {
@@ -381,8 +387,8 @@ impl Shared {
                 // pushed to it since the rework caught up with it.
                 let pr_branch = remote_branch.as_deref().unwrap_or(&branch);
                 match push_rework(&project.repo, pr, &worktree, &branch, pr_branch).await {
-                    Ok(replayed) => {
-                        if replayed {
+                    Ok(merged) => {
+                        if merged {
                             commits = git::commits_since(&worktree, &project.base_ref).await?;
                         }
                         Ok((pr_url.clone(), None))
