@@ -114,16 +114,25 @@ pub(crate) async fn merge_base(worktree: &Path, base: &str) -> Result<BaseMerge,
     if check(worktree, &["merge-base", "--is-ancestor", base, "HEAD"]).await? {
         return Ok(BaseMerge::UpToDate);
     }
-    let message = merge_message(base);
-    let args = ["merge", "--no-edit", "-m", &message, base];
+    if merge(worktree, base, &merge_message(base)).await? {
+        Ok(BaseMerge::Merged)
+    } else {
+        Ok(BaseMerge::Conflict)
+    }
+}
+
+/// Merges `commit` into the worktree's branch. Returns `false`, leaving the
+/// branch as it was, when they conflict.
+async fn merge(worktree: &Path, commit: &str, message: &str) -> Result<bool, PoolError> {
+    let args = ["merge", "--no-edit", "-m", message, commit];
     let output = run(worktree, &args).await?;
     if output.status.success() {
-        return Ok(BaseMerge::Merged);
+        return Ok(true);
     }
     // No merge to abort means it failed for another reason, such as
     // uncommitted changes in the way: report that rather than a conflict.
     if run(worktree, &["merge", "--abort"]).await?.status.success() {
-        Ok(BaseMerge::Conflict)
+        Ok(false)
     } else {
         Err(failed(&args, &output))
     }
@@ -134,10 +143,13 @@ fn merge_message(base: &str) -> String {
     format!("chore: merge {base}")
 }
 
+/// The message [`merge_fetched`] gives its merge commits.
+const FETCHED_MERGE_MESSAGE: &str = "chore: merge the pull request's branch";
+
 /// Whether all the worktree's branch has that neither `since` nor `base` does
-/// is merges [`merge_base`] made, such as one left by an earlier run that
-/// added nothing to it.
-pub(crate) async fn only_base_merges(
+/// is merges [`merge_base`] and [`merge_fetched`] made, such as one left by an
+/// earlier run that added nothing to it.
+pub(crate) async fn only_own_merges(
     worktree: &Path,
     since: &str,
     base: &str,
@@ -145,7 +157,9 @@ pub(crate) async fn only_base_merges(
     let message = merge_message(base);
     let args = ["log", "--format=%s", "HEAD", "--not", since, base];
     let subjects = git(worktree, &args).await?;
-    Ok(subjects.lines().all(|subject| subject == message))
+    Ok(subjects
+        .lines()
+        .all(|subject| subject == message || subject == FETCHED_MERGE_MESSAGE))
 }
 
 /// Removes the worktree at `path` if there is one, discarding anything
@@ -251,7 +265,9 @@ pub(crate) async fn fast_forward(
     remote_branch: &str,
 ) -> Result<(), PoolError> {
     fetch(worktree, source, remote_branch).await?;
-    merge_fetched(worktree).await
+    git(worktree, &["merge", "--ff-only", "FETCH_HEAD"])
+        .await
+        .map(drop)
 }
 
 /// Fetches `remote_branch` from `source` (a remote or URL) into the
@@ -266,26 +282,13 @@ pub(crate) async fn fetch(
         .map(drop)
 }
 
-/// Fast-forwards the worktree's branch to what was last fetched. Refused
-/// when the branch has commits the fetched one lacks.
-pub(crate) async fn merge_fetched(worktree: &Path) -> Result<(), PoolError> {
-    git(worktree, &["merge", "--ff-only", "FETCH_HEAD"])
-        .await
-        .map(drop)
-}
-
-/// Replays the worktree's own commits on top of what was last fetched.
-/// Returns `false`, leaving the branch as it was, when they conflict.
-pub(crate) async fn rebase_onto_fetched(worktree: &Path) -> Result<bool, PoolError> {
-    if run(worktree, &["rebase", "FETCH_HEAD"])
-        .await?
-        .status
-        .success()
-    {
-        return Ok(true);
-    }
-    git(worktree, &["rebase", "--abort"]).await?;
-    Ok(false)
+/// Merges what was last fetched into the worktree's branch, fast-forwarding
+/// it when it has nothing the fetched one lacks. A merge, not a rebase: the
+/// branch may hold a merge of its base, and a rebase would copy every one of
+/// the base's commits onto the fetched branch. Returns `false`, leaving the
+/// branch as it was, when they conflict.
+pub(crate) async fn merge_fetched(worktree: &Path) -> Result<bool, PoolError> {
+    merge(worktree, "FETCH_HEAD", FETCHED_MERGE_MESSAGE).await
 }
 
 /// Whether the worktree's `HEAD` is, or descends from, `commit`. A commit
