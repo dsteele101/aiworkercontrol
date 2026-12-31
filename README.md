@@ -36,6 +36,11 @@ Beside each item, `<name>.result.md` holds the agent's summary and
 `<name>.meta.json` tracks its turns, provider, PR and hold reason. They move
 with the item.
 
+**Move to top** on a queued item in the dashboard has it worked on before every
+other queued item, whatever the claim order. Requested changes on items in
+review still go first. The item keeps its place if a run fails and is retried;
+an empty `<name>.top` file beside it marks it.
+
 ## Features
 
 - **Several providers:** Anthropic (Claude), Gemini (Antigravity), OpenAI,

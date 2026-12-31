@@ -907,6 +907,43 @@ async fn a_held_item_can_be_closed() {
 }
 
 #[tokio::test]
+async fn a_queued_item_can_be_moved_to_the_top() {
+    let app = app();
+    let open = app.dir.path().join("work/open/demo");
+    fs::create_dir_all(&open).unwrap();
+    for name in ["a.txt", "b.txt"] {
+        fs::write(open.join(name), "Fix it").unwrap();
+    }
+    let form = r#"action="/top""#;
+    let first = |page: &str| {
+        let row = &page[page.find(form).unwrap()..];
+        row[..row.find("</form>").unwrap()].to_string()
+    };
+
+    let (_, page) = app.get("/").await;
+    assert_eq!(page.matches(form).count(), 2, "{page}");
+    assert!(first(&page).contains("demo/a.txt"), "{page}");
+
+    assert_eq!(
+        app.post("/top", "item=demo%2Fb.txt").await,
+        StatusCode::SEE_OTHER
+    );
+    let (_, page) = app.get("/").await;
+    assert!(
+        page.contains("Moved demo/b.txt to the top of the queue."),
+        "{page}"
+    );
+    assert!(first(&page).contains("demo/b.txt"), "{page}");
+
+    app.post("/top", "item=demo%2Fgone.txt").await;
+    let (_, page) = app.get("/").await;
+    assert!(
+        page.contains("Could not move demo/gone.txt to the top of the queue"),
+        "{page}"
+    );
+}
+
+#[tokio::test]
 async fn all_held_items_can_be_returned_or_closed_at_once() {
     let app = app();
     let hold = app.dir.path().join("work/hold/demo");

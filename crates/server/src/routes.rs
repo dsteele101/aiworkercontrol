@@ -49,6 +49,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/workers", post(set_workers))
         .route("/resume", post(resume))
         .route("/close", post(close))
+        .route("/top", post(move_to_top))
         .route("/resume-all", post(resume_all))
         .route("/close-all", post(close_all))
         .route("/work", get(work_page))
@@ -358,6 +359,23 @@ async fn close(State(app): State<AppState>, Form(f): Form<ItemForm>) -> Redirect
         let outcome = match app.pool().close(&item) {
             Ok(()) => Ok(format!("Closed {item}.")),
             Err(e) => Err(format!("Could not close {item}: {e}")),
+        };
+        app.notify_outcome(outcome);
+    }
+    Redirect::to("/")
+}
+
+async fn move_to_top(State(app): State<AppState>, Form(f): Form<ItemForm>) -> Redirect {
+    if let Some((project, file)) = f.item.split_once('/') {
+        let item = WorkItem::new(project, file);
+        let outcome = match app.pool().queue().move_to_top(&item) {
+            Ok(true) => Ok(format!("Moved {item} to the top of the queue.")),
+            Ok(false) => Err(format!(
+                "Could not move {item} to the top of the queue: it is no longer waiting there."
+            )),
+            Err(e) => Err(format!(
+                "Could not move {item} to the top of the queue: {e}"
+            )),
         };
         app.notify_outcome(outcome);
     }
