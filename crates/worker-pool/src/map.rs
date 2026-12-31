@@ -5,11 +5,13 @@
 //! When the base has moved on since, a later run only brings the components
 //! the changes touch up to date. A project's map is kept in
 //! `maps/<project>/` in the work directory: `map.json`, the pull requests
-//! last read from GitHub in `pulls.json`, and one Markdown file per component
-//! in `guide/`, which item runs are pointed at when there is a map.
+//! last read from GitHub in `pulls.json`, one Markdown file per component
+//! in `guide/`, which item runs are pointed at when there is a map, and the
+//! versions the map has gone through in `history/`.
 
 mod guide;
 mod prompt;
+mod revisions;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -23,6 +25,7 @@ use crate::PoolError;
 pub use guide::GuideUse;
 pub(crate) use guide::{GuideReads, section};
 pub(crate) use prompt::{Report, full_prompt, update_prompt};
+pub use revisions::{MapHistory, MapRevision};
 
 /// The longest a component's id, and so its guide's file name, may be.
 const ID_CHARS: usize = 60;
@@ -360,14 +363,15 @@ impl ProjectMap {
         read_json(&dir.join("map.json"))
     }
 
-    /// Saves the map and its guide files in `dir`, and removes the guides of
-    /// components no longer on it.
+    /// Saves the map and its guide files in `dir`, keeps it as a version if
+    /// it changed, and removes the guides of components no longer on it.
     pub(crate) fn save(&self, dir: &Path) -> Result<(), PoolError> {
         let guides = guide_dir(dir);
         std::fs::create_dir_all(&guides).map_err(PoolError::io("create", &guides))?;
         for c in &self.components {
             replace(&guides.join(format!("{}.md", c.id)), &self.guide_file(c))?;
         }
+        revisions::record(dir, self)?;
         write_json(&dir.join("map.json"), self)?;
         let entries = std::fs::read_dir(&guides).map_err(PoolError::io("list", &guides))?;
         for entry in entries {

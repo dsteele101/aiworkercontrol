@@ -15,7 +15,7 @@ use super::{PoolConfig, Shared, Supervisor, unix_now};
 use crate::agent::Halt;
 use crate::commands::{self, Tracker, TurnRef};
 use crate::history::{MAP_ITEM, TurnReason};
-use crate::map::{self, GuideReads, MapView, ProjectMap, Report};
+use crate::map::{self, GuideReads, MapHistory, MapView, ProjectMap, Report};
 use crate::{PoolError, Project, agent, git, github};
 
 /// How long a mapping run may take.
@@ -92,6 +92,12 @@ impl Supervisor {
             map,
             pulls,
         })
+    }
+
+    /// The versions `project`'s map has gone through.
+    pub fn map_history(&self, project: &str) -> Result<MapHistory, PoolError> {
+        let project = self.named_project(project)?;
+        MapHistory::load(&project.name, &self.shared.map_dir(&project.name))
     }
 }
 

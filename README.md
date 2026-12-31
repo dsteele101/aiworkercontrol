@@ -80,6 +80,11 @@ an empty `<name>.top` file beside it marks it.
   ones their item touches; without one they work as before. The history says
   which guides each run opened, as far as its tool calls tell. A finished map
   can be exported from the Map page as standalone HTML, PDF or Markdown.
+  The last 100 versions of a map that differ are kept. **Changes over time** on
+  the Map page and in the HTML export shows what was added, removed and edited
+  between any two of them, down to the lines of a component's guide, and plays
+  the versions one after the other. It draws them as a tidy tree of folders, as
+  bundled dependency links or as a treemap of file counts.
 - **Duplication protection:** turned on for a project in its settings, workers
   first check whether the repository already has what a new item asks for. If it
   does, and the item is neither a fix nor an improvement, it is rejected: it

@@ -3,12 +3,14 @@
 //! Renders a complete HTML5 document with inline CSS (light, dark and print
 //! modes), an embedded SVG dependency graph with clickable links to component
 //! guides, summary tables, pull requests and Markdown-rendered guides. All
-//! project, agent and GitHub text is escaped through `maud`.
+//! project, agent and GitHub text is escaped through `maud`. How the map
+//! changed over time is drawn by the same script as on the Map page, which is
+//! inlined with D3 and its data.
 
 use std::fmt::Write as _;
 
 use maud::{DOCTYPE, Markup, PreEscaped, html};
-use worker_pool::{Component, MappedPull, ProjectMap};
+use worker_pool::{Component, MapHistory, MappedPull, ProjectMap};
 
 use super::layout::{self, GraphLayout, PathSegment};
 use super::markdown::{self, Block, Inline};
@@ -17,6 +19,16 @@ use super::{
     total_dependencies, total_mapped_files, used_by,
 };
 use crate::pages::utc;
+
+/// D3, with the license that has to go along with every copy.
+const D3: &str = concat!(
+    "/*\n",
+    include_str!("../../assets/d3.LICENSE.md"),
+    "*/\n",
+    include_str!("../../assets/d3.min.js"),
+);
+const HISTORY_SCRIPT: &str = include_str!("../../assets/map_history.js");
+const HISTORY_STYLESHEET: &str = include_str!("../../assets/map_history.css");
 
 const STYLESHEET: &str = r#"
 :root {
@@ -172,8 +184,9 @@ tr:last-child td { border-bottom: 0; }
 }
 "#;
 
-/// Renders a standalone HTML5 export of `map` and `pulls`.
-pub(super) fn render(project: &str, map: &ProjectMap, pulls: &[MappedPull]) -> Vec<u8> {
+/// Renders a standalone HTML5 export of `map`, `pulls` and `history`.
+pub(super) fn render(map: &ProjectMap, pulls: &[MappedPull], history: &MapHistory) -> Vec<u8> {
+    let project = history.project.as_str();
     let graph = layout::compute(map, pulls, 960.0);
     let mapped_files = total_mapped_files(map);
     let deps_count = total_dependencies(map);
@@ -186,7 +199,7 @@ pub(super) fn render(project: &str, map: &ProjectMap, pulls: &[MappedPull]) -> V
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (project) " — Project Map" }
-                style { (PreEscaped(STYLESHEET)) }
+                style { (PreEscaped(STYLESHEET)) (PreEscaped(HISTORY_STYLESHEET)) }
             }
             body {
                 div.page {
@@ -215,6 +228,7 @@ pub(super) fn render(project: &str, map: &ProjectMap, pulls: &[MappedPull]) -> V
                             }
                             @if !graph.nodes.is_empty() {
                                 a href="#graph" { "Dependency graph" }
+                                a href="#changes" { "Changes over time" }
                                 a href="#components" { "Components" }
                             }
                             @if !pulls.is_empty() {
@@ -246,6 +260,13 @@ pub(super) fn render(project: &str, map: &ProjectMap, pulls: &[MappedPull]) -> V
                             div.panel {
                                 p.caption { "Arrows point from a component to what it uses. Select a component to jump to its guide." }
                                 div.graph-wrap { (render_svg(project, &graph)) }
+                            }
+                        }
+
+                        section.section #changes {
+                            h2 { "Changes Over Time" }
+                            div.panel #map-history {
+                                p.caption { "Showing how the map changed needs JavaScript." }
                             }
                         }
 
@@ -282,11 +303,29 @@ pub(super) fn render(project: &str, map: &ProjectMap, pulls: &[MappedPull]) -> V
                         span { "Commit " code { (map.commit) } }
                     }
                 }
+                @if !graph.nodes.is_empty() {
+                    script { (PreEscaped(D3)) }
+                    script { (PreEscaped(HISTORY_SCRIPT)) }
+                    script {
+                        "MapHistory.mount(document.getElementById('map-history'), "
+                        (PreEscaped(script_json(history)))
+                        ");"
+                    }
+                }
             }
         }
     };
 
     doc.into_string().into_bytes()
+}
+
+/// `history` as JSON that is safe inside a `<script>` element: without a `<`,
+/// nothing in it can end the element or open a comment.
+fn script_json(history: &MapHistory) -> String {
+    // Serializing these plain structs cannot fail.
+    serde_json::to_string(history)
+        .unwrap_or_default()
+        .replace('<', "\\u003c")
 }
 
 fn render_svg(project: &str, graph: &GraphLayout) -> Markup {
@@ -592,11 +631,43 @@ mod tests {
 
     use super::*;
     use crate::map_export::tests::sample_map;
+    use worker_pool::MapRevision;
+
+    /// The history of a `project` that has only had `map`.
+    fn history(project: &str, map: &ProjectMap) -> MapHistory {
+        MapHistory {
+            project: project.to_string(),
+            revisions: vec![MapRevision {
+                commit: map.commit.clone(),
+                mapped_at: map.mapped_at,
+                mapped_by: map.mapped_by.clone(),
+                overview: map.overview.clone(),
+                unmapped: map.unmapped,
+                components: (0..map.components.len()).collect(),
+            }],
+            components: map.components.clone(),
+        }
+    }
+
+    #[test]
+    fn inlines_all_it_takes_to_play_the_history_offline() {
+        let (mut map, pulls) = sample_map();
+        map.components[0].guide = "</script><!--<script>".to_string();
+        let html = String::from_utf8(render(&map, &pulls, &history("demo", &map))).unwrap();
+        assert!(html.contains("id=\"map-history\""));
+        assert!(html.contains("MapHistory.mount(document.getElementById('map-history'), {"));
+        assert!(html.contains(r"\u003c/script>\u003c!--\u003cscript>"));
+        assert!(!html.contains(" src="));
+        assert!(html.contains("Permission to use, copy, modify, and/or distribute"));
+        // Nothing in the scripts or the data ends an element early.
+        assert_eq!(html.matches("<script>").count(), 3);
+        assert_eq!(html.matches("</script>").count(), 3);
+    }
 
     #[test]
     fn renders_standalone_html_with_svg_tables_and_guides() {
         let (map, pulls) = sample_map();
-        let html = String::from_utf8(render("demo", &map, &pulls)).unwrap();
+        let html = String::from_utf8(render(&map, &pulls, &history("demo", &map))).unwrap();
         assert!(html.starts_with("<!DOCTYPE html>"));
         assert!(html.contains("<title>demo — Project Map</title>"));
         assert!(html.contains("<svg "));
@@ -618,7 +689,7 @@ mod tests {
         map.components[0].guide = "Check `<img onerror=x>` & **<b>bold</b>**".to_string();
         pulls[0].url = "javascript:alert(1)".to_string();
 
-        let html = String::from_utf8(render("<proj>", &map, &pulls)).unwrap();
+        let html = String::from_utf8(render(&map, &pulls, &history("<proj>", &map))).unwrap();
         assert!(!html.contains("<script>alert(1)</script>"));
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(html.contains("&lt;proj&gt;"));

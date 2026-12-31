@@ -1,6 +1,7 @@
 // The map page: fetches /map.json and draws the components of a project as a
 // graph, with the guide to the chosen one beside it, and lists them and the
-// pull requests that change them. Everything an agent or GitHub wrote is put
+// pull requests that change them. map_history.js draws how they changed over
+// time from /map/history.json. Everything an agent or GitHub wrote is put
 // on the page as text, never as markup.
 (() => {
   "use strict";
@@ -16,6 +17,8 @@
 
   let data = null;
   let lastText = "";
+  // The map whose history is drawn.
+  let drawnHistory = "";
   let byId = new Map();
   // The chosen component, kept in the address; and what is lit up while the
   // pointer or the focus is on something: component ids, or null.
@@ -291,6 +294,22 @@
     drawTables();
   }
 
+  // Draws how the map changed over time, once for each map there is.
+  async function loadHistory() {
+    const key = data?.map ? data.map.mapped_at + data.map.commit : "";
+    if (key === drawnHistory) return;
+    drawnHistory = key;
+    if (!key) return;
+    try {
+      const res = await fetch("/map/history.json?project=" + encodeURIComponent(project), { cache: "no-store" });
+      if (!res.ok) throw new Error((await res.text()) || res.statusText);
+      MapHistory.mount($("history"), await res.json());
+    } catch (e) {
+      drawnHistory = "";
+      $("history").replaceChildren(el("p", { class: "bad" }, "Could not load how the map changed: " + e.message));
+    }
+  }
+
   async function load() {
     if (document.hidden && lastText) return;
     try {
@@ -298,10 +317,12 @@
       const text = await res.text();
       if (!res.ok) throw new Error(text || res.statusText);
       $("error").hidden = true;
-      if (text === lastText) return;
-      lastText = text;
-      data = JSON.parse(text);
-      render();
+      if (text !== lastText) {
+        lastText = text;
+        data = JSON.parse(text);
+        render();
+      }
+      await loadHistory();
     } catch (e) {
       $("error").hidden = false;
       $("error").textContent = "Could not load the map: " + e.message;

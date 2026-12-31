@@ -1,0 +1,89 @@
+/* How a map changed over time (map_history.js), on the Map page and in the
+   HTML export. The colors are those of the page it is on. */
+.mh { --mh-surface: var(--panel, var(--surface)); --mh-line: var(--strong-border, var(--strong));
+  --mh-added: var(--ok); --mh-removed: var(--bad); --mh-edited: var(--warn); font-size: 13.5px; }
+.mh p { margin: 6px 0; max-width: none; }
+.mh-muted { color: var(--muted); }
+.mh-bar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-bottom: 10px; }
+.mh button, .mh select { font: inherit; font-size: 13px; color: var(--text); background: var(--mh-surface);
+  border: 1px solid var(--mh-line); border-radius: 7px; padding: 5px 12px; cursor: pointer; box-shadow: none; }
+.mh button:hover { background: var(--raise); }
+.mh button:focus-visible, .mh select:focus-visible, .mh input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mh-views { display: inline-flex; }
+.mh .mh-views button { border-radius: 0; margin-left: -1px; }
+.mh .mh-views button:first-child { border-radius: 7px 0 0 7px; margin-left: 0; }
+.mh .mh-views button:last-child { border-radius: 0 7px 7px 0; }
+.mh .mh-views button[aria-pressed=true] { background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border-color: var(--accent); color: var(--accent); position: relative; }
+.mh-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-left: auto; }
+.mh .mh-play { min-width: 92px; }
+.mh-time input { flex: 1 1 180px; accent-color: var(--accent); width: auto; padding: 0; }
+.mh-time label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
+
+.mh-added { --mh-kind: var(--mh-added); }
+.mh-removed { --mh-kind: var(--mh-removed); }
+.mh-edited { --mh-kind: var(--mh-edited); }
+.mh-badge { display: inline-flex; width: 16px; height: 16px; align-items: center; justify-content: center; border-radius: 50%;
+  background: var(--mh-kind); color: var(--mh-surface); font-size: 12px; font-weight: 700; line-height: 1; vertical-align: -2px; }
+.mh-tag { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 99px; color: var(--mh-kind);
+  border: 1px solid var(--mh-kind); white-space: nowrap; }
+
+.mh-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; align-items: start; }
+.mh-stage { overflow-x: auto; min-width: 0; }
+.mh-stage svg { display: block; margin: 0 auto; }
+.mh-side { min-width: 0; max-height: 680px; overflow-y: auto; overflow-wrap: anywhere;
+  border-left: 1px solid var(--border); padding-left: 16px; }
+.mh-side h3 { margin: 0 0 6px; font-size: 15px; }
+.mh-side h4 { margin: 14px 0 6px; font-size: 12.5px; color: var(--muted); }
+.mh-side ul { list-style: none; margin: 0; padding: 0; }
+.mh-side li { margin: 5px 0; display: flex; gap: 6px; }
+.mh-side li > span:last-child { min-width: 0; }
+.mh-side li .mh-badge { flex: none; margin-top: 2px; }
+.mh .mh-pick { display: inline; border: 0; padding: 0; background: none; color: var(--link, var(--accent)); text-align: left;
+  white-space: normal; font-size: inherit; font-weight: 550; }
+.mh .mh-pick:hover { background: none; text-decoration: underline; }
+.mh .mh-pick[aria-current] { color: var(--text); }
+.mh ins, .mh del { text-decoration: none; border-radius: 3px; }
+.mh ins { background: color-mix(in srgb, var(--mh-added) 18%, transparent); }
+.mh del { background: color-mix(in srgb, var(--mh-removed) 18%, transparent); }
+.mh-words { white-space: pre-wrap; }
+.mh-words del { text-decoration: line-through; }
+.mh .mh-lines { font-size: 12px; padding: 8px; }
+.mh-lines > * { display: block; min-height: 1.4em; }
+.mh-lines .mh-fold { color: var(--muted); }
+
+.mh-stage text { fill: var(--text); font-size: 12.5px; }
+.mh-stage .mh-note { fill: var(--muted); font-size: 11.5px; font-weight: 400; }
+.mh-stage .mh-node[role=button] { cursor: pointer; outline: none; }
+.mh-stage .mh-node circle, .mh-stage .mh-node rect { transition: fill .4s, stroke .4s; }
+.mh-stage .mh-node circle { fill: var(--muted); stroke: var(--mh-surface); stroke-width: 1.5; }
+.mh-stage .mh-folder circle { fill: var(--mh-line); }
+.mh-stage .mh-folder text { fill: var(--muted); }
+.mh-stage :is(.mh-added, .mh-removed, .mh-edited) circle { fill: var(--mh-kind); }
+.mh-stage .mh-node .mh-name { paint-order: stroke; stroke: var(--mh-surface); stroke-width: 3; stroke-linejoin: round; }
+.mh-stage :is(.mh-added, .mh-removed, .mh-edited) .mh-name { font-weight: 650; }
+.mh-stage .mh-removed .mh-name { fill: var(--muted); }
+.mh-stage .mh-sign { fill: var(--mh-surface); font-weight: 700; font-size: 12px; }
+.mh-stage .mh-node:is(:hover, :focus-visible, .mh-chosen) circle { stroke: var(--accent); stroke-width: 2.5; }
+.mh-stage .mh-chosen .mh-name { fill: var(--accent); }
+.mh-branch, .mh-link { fill: none; stroke: var(--mh-line); stroke-width: 1.3; transition: stroke .4s; }
+.mh-branch:is(.mh-added, .mh-removed), .mh-link:is(.mh-added, .mh-removed, .mh-edited) { stroke: var(--mh-kind); stroke-width: 1.9; }
+.mh-branch.mh-removed, .mh-link.mh-removed { stroke-dasharray: 5 4; }
+.mh-dim .mh-link:not(.mh-lit) { stroke-opacity: .12; }
+.mh-dim .mh-link.mh-lit.mh-same { stroke: var(--accent); stroke-width: 1.8; }
+.mh-dim .mh-node:not(.mh-lit) .mh-name { fill-opacity: .4; }
+.mh-stage .mh-node rect { fill: var(--raise); stroke: var(--mh-line); }
+.mh-stage .mh-folder rect { fill: transparent; }
+.mh-stage :is(.mh-added, .mh-removed, .mh-edited) rect { fill: color-mix(in srgb, var(--mh-kind) 20%, var(--mh-surface)); stroke: var(--mh-kind); }
+.mh-stage .mh-removed rect { stroke-dasharray: 5 4; }
+.mh-stage .mh-node rect ~ .mh-name { stroke: none; }
+.mh-stage .mh-node:is(:hover, :focus-visible, .mh-chosen) rect { stroke: var(--accent); stroke-width: 2.5; }
+.mh-stage .mh-folder:hover rect { stroke: var(--mh-line); stroke-width: 1; }
+
+@media (max-width: 1000px) {
+  .mh-body { grid-template-columns: minmax(0, 1fr); }
+  .mh-side { max-height: none; border-left: 0; border-top: 1px solid var(--border); padding: 12px 0 0; }
+}
+@media print {
+  .mh-views, .mh-time { display: none; }
+}

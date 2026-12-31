@@ -1,6 +1,7 @@
 //! The map page: a project's components, how they depend on each other, the
 //! guide to each, and the pull requests that change them. The figures are
-//! drawn in the browser from `/map.json`.
+//! drawn in the browser from `/map.json`, and how the map changed over time
+//! from `/map/history.json`.
 
 use maud::{Markup, html};
 use worker_pool::{AUTO_MAP_INTERVAL, MapView};
@@ -55,11 +56,16 @@ pub(crate) fn map(app: &AppState, project: Option<&str>, notice: Option<Notice>)
                     }
                     aside.panel #component aria-live="polite" aria-label="Component" {}
                 }
+                h2 { "Changes over time" }
+                link rel="stylesheet" href="/static/map_history.css";
+                div.panel #history {}
                 h2 { "Components" }
                 div.panel.scroll #components {}
                 h2 { "Pull requests " span.muted #pull-count {} }
                 div.panel.scroll #pulls {}
             }
+            script src="/static/d3.min.js" {}
+            script src="/static/map_history.js" {}
             script src="/static/map.js" {}
         } @else {
             div.panel.empty-state {

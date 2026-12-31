@@ -2082,6 +2082,46 @@ async fn a_saved_map_is_served_with_its_pull_requests() {
 }
 
 #[tokio::test]
+async fn the_versions_of_a_map_are_served_and_exported() {
+    let app = app_with_project().await;
+    let (status, body) = app.get("/map/history.json?project=demo").await;
+    assert_eq!(status, StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["revisions"], serde_json::json!([]));
+    let (status, _) = app.get("/map/history.json?project=nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let dir = app.dir.path().join("work/maps/demo");
+    fs::create_dir_all(dir.join("history")).unwrap();
+    let version = |at: u32, summary: &str| {
+        format!(
+            r#"{{"commit":"c{at}","mapped_at":{at},"mapped_by":"Anthropic","overview":"All.","unmapped":0,
+                "components":[{{"id":"core","name":"Core","paths":["src"],"files":4,"summary":"{summary}","guide":"","depends_on":[]}}]}}"#
+        )
+    };
+    fs::write(dir.join("history/1.json"), version(1, "Then.")).unwrap();
+    fs::write(dir.join("history/2.json"), version(2, "Now.")).unwrap();
+    fs::write(dir.join("map.json"), version(2, "Now.")).unwrap();
+
+    let (_, body) = app.get("/map/history.json?project=demo").await;
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["revisions"].as_array().unwrap().len(), 2);
+    assert_eq!(json["revisions"][0]["components"], serde_json::json!([0]));
+    assert_eq!(json["components"][0]["summary"], "Then.");
+    assert_eq!(json["components"][1]["summary"], "Now.");
+
+    let (_, page) = app.get("/map?project=demo").await;
+    for file in ["map_history.css", "d3.min.js", "map_history.js"] {
+        assert!(page.contains(&format!("/static/{file}")), "{page}");
+        let (status, _) = app.get(&format!("/static/{file}")).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (_, _, html) = app.get_raw("/map/export?project=demo&format=html").await;
+    let html = String::from_utf8(html).unwrap();
+    assert!(html.contains(r#""summary":"Then.""#));
+}
+
+#[tokio::test]
 async fn mapping_changes_is_saved_and_survives_editing_the_project() {
     let app = app_with_project().await;
     assert!(!app.saved().projects[0].auto_map);
