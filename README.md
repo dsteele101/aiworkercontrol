@@ -78,7 +78,8 @@ an empty `<name>.top` file beside it marks it.
   workers run, whenever the project's base branch has moved on. Once a project
   has a map, workers are given the list of components and read the guides to the
   ones their item touches; without one they work as before. The history says
-  which guides each run opened, as far as its tool calls tell.
+  which guides each run opened, as far as its tool calls tell. A finished map
+  can be exported from the Map page as standalone HTML, PDF or Markdown.
 - **Safety:** agents that hang are stopped along with their whole process tree,
   and the server listens on loopback only.
 

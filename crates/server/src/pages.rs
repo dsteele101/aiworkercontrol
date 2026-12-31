@@ -139,7 +139,7 @@ fn icon(name: &str) -> Markup {
         "grid" => {
             r#"<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>"#
         }
-        "import" => {
+        "import" | "download" => {
             r#"<path d="M12 3.5v10.5"/><path d="m7.5 9.5 4.5 4.5 4.5-4.5"/><path d="M4 14.5V19a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-4.5"/>"#
         }
         "history" => {
@@ -241,7 +241,7 @@ fn provider_mark(provider: Provider) -> Markup {
 }
 
 /// `YYYY-MM-DD HH:MM`, in UTC, for Unix seconds.
-fn utc(secs: u64) -> String {
+pub(crate) fn utc(secs: u64) -> String {
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
     // Days since 1970-01-01 to a calendar date (Howard Hinnant's algorithm).
     let z = days + 719_468;

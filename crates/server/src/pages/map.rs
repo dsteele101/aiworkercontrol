@@ -110,6 +110,14 @@ fn status(view: &MapView, has_repo: bool) -> Markup {
                 @if view.map.is_some() {
                     (run_form(&view.project, false, "Update map", !view.mapping))
                     (run_form(&view.project, true, "Map from scratch", !view.mapping))
+                    details.menu {
+                        summary.btn { (icon("download")) "Export" (icon("chev")) }
+                        div {
+                            a.btn href={ "/map/export?project=" (url_encode(&view.project)) "&format=html" } download { "HTML (.html)" }
+                            a.btn href={ "/map/export?project=" (url_encode(&view.project)) "&format=pdf" } download { "PDF (.pdf)" }
+                            a.btn href={ "/map/export?project=" (url_encode(&view.project)) "&format=markdown" } download { "Markdown (.md)" }
+                        }
+                    }
                 } @else {
                     (run_form(&view.project, false, "Map project", !view.mapping))
                 }
