@@ -91,6 +91,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/settings/suggestion-retention", post(set_retention))
         .route("/settings/review-comments", post(set_review_comments))
         .route("/settings/ci-logs", post(set_ci_logs))
+        .route("/settings/auto-update", post(set_auto_update))
         .route("/settings/claim-order", post(set_claim_order))
         .route("/settings/limits", post(set_limits))
         .route("/settings/provider-limits", post(set_provider_limits))
@@ -1129,6 +1130,29 @@ async fn set_review_comments(
             "Review comments are followed even when no changes are requested."
         } else {
             "Only reviews requesting changes are followed."
+        });
+    }
+    report(&app, saved);
+    Redirect::to("/settings")
+}
+
+#[derive(Deserialize)]
+struct AutoUpdateForm {
+    #[serde(default)]
+    auto_update: Option<String>,
+}
+
+async fn set_auto_update(State(app): State<AppState>, Form(f): Form<AutoUpdateForm>) -> Redirect {
+    let on = f.auto_update.is_some();
+    let saved = app.update_settings(|s| {
+        s.auto_update = on;
+        Ok(())
+    });
+    if saved.is_ok() {
+        app.notify(if on {
+            "Auto-update is on: new commits on main are built and restarted into."
+        } else {
+            "Auto-update is off."
         });
     }
     report(&app, saved);

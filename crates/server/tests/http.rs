@@ -1566,6 +1566,16 @@ async fn following_ci_logs_is_saved() {
 }
 
 #[tokio::test]
+async fn auto_update_is_off_until_saved_on() {
+    let app = app();
+    assert!(!app.saved().auto_update);
+    app.post("/settings/auto-update", "auto_update=on").await;
+    assert!(app.saved().auto_update);
+    app.post("/settings/auto-update", "").await;
+    assert!(!app.saved().auto_update);
+}
+
+#[tokio::test]
 async fn project_issue_source_is_saved_and_validated() {
     let app = app();
     fs::create_dir_all(app.dir.path().join("spec/demo")).unwrap();

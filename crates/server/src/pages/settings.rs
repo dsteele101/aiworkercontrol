@@ -251,6 +251,20 @@ pub(crate) fn settings(
                         }
                         button { "Save" }
                     }
+                    form.srow method="post" action="/settings/auto-update" {
+                        label.switch {
+                            input type="checkbox" name="auto_update" checked[settings.auto_update];
+                            div {
+                                b { "Auto-update" }
+                                span {
+                                    "When main moves on, build it, let running work finish, then restart into the "
+                                    "new build. Progress and errors are in the app's log. Needs the app to run "
+                                    "from a git checkout of itself."
+                                }
+                            }
+                        }
+                        button { "Save" }
+                    }
                     form.srow method="post" action="/settings/ci-logs" {
                         label.switch {
                             input type="checkbox" name="follow_ci_logs" checked[settings.follow_ci_logs];
