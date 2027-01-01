@@ -96,7 +96,7 @@ async fn drain(state: &server::AppState) -> bool {
             .filter(|w| matches!(w.activity, Activity::Working(_)))
             .count();
         if waiting != Some(busy) {
-            println!("update: waiting for running work to finish ({busy} workers busy)");
+            println!("update: waiting for running work to finish (busy workers: {busy})");
             waiting = Some(busy);
         }
         tokio::time::sleep(DRAIN_INTERVAL).await;
