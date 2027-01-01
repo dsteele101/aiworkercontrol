@@ -311,13 +311,14 @@ impl Supervisor {
             feedback: feedback.to_string(),
         };
         let config = self.config();
-        tokio::spawn(Arc::clone(&self.shared).learn_from(
-            project,
-            item.clone(),
-            body,
-            evidence,
-            config,
-        ));
+        self.shared
+            .spawn_background(Arc::clone(&self.shared).learn_from(
+                project,
+                item.clone(),
+                body,
+                evidence,
+                config,
+            ));
     }
 
     /// Closes an item on hold, such as one whose pull request was closed
