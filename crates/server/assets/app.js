@@ -1,5 +1,5 @@
 // AI Worker Control: the sidebar, the theme, the live refresh, forms sent
-// without a reload, notices and the dashboard's inspector and filters.
+// without a reload, settings saved as they change, notices and the dashboard's inspector and filters.
 // Every page works without it; this only makes them nicer to use.
 (() => {
   const root = document.documentElement;
@@ -310,16 +310,20 @@
     redraws++;
     // Scripts put in by replaceChildren do not run; these must, to wire up
     // what they drive.
+    const loaded = [];
     for (const old of main.querySelectorAll("script")) {
       const script = document.createElement("script");
       for (const { name, value } of old.attributes) script.setAttribute(name, value);
       script.textContent = old.textContent;
+      script.async = false;
+      if (script.src) loaded.push(new Promise((done) => { script.onload = script.onerror = done; }));
       old.replaceWith(script);
     }
     restoreToggles();
     projectLabel();
     applySearch();
     markSelected();
+    return Promise.all(loaded);
   }
 
   async function page(url) {
@@ -328,12 +332,15 @@
     return new DOMParser().parseFromString(await res.text(), "text/html");
   }
 
-  async function send(form, submitter) {
-    const action = submitter?.hasAttribute("formaction") ? submitter.formAction : form.action;
+  // `saving` is the body of an auto-saved form, redrawn around what the user
+  // has done since sending it.
+  async function send(action, body, saving) {
     const res = await fetch(action, {
       method: "POST",
-      body: new URLSearchParams(new FormData(form, submitter)),
+      body,
       cache: "no-store",
+      // A save must outlast a click on a link to another page.
+      keepalive: Boolean(saving),
     });
     if (!res.ok) {
       errorToast((await res.text()).trim() || `${res.status} ${res.statusText}`);
@@ -351,19 +358,123 @@
     if (!toasts.some((t) => t.classList.contains("error"))) {
       // The answer is this page without its query, such as the open item;
       // fetch it as it is shown.
-      redraw(to.search === location.search ? doc : await page(location.href));
+      const next = to.search === location.search ? doc : await page(location.href);
+      if (saving) await redrawKeeping(next, action, saving);
+      else redraw(next);
     }
     showToasts(toasts);
+  }
+
+  // ---------- Settings saved as they change ----------
+  // A change to a field of a data-autosave form saves that form.
+  document.addEventListener("change", (e) => {
+    const form = e.target.closest("form[data-autosave]");
+    if (!form) return;
+    delete e.target.dataset.carried;
+    form.requestSubmit();
+  });
+  // A field redrawn while being edited gets no change event of its own.
+  document.addEventListener("focusout", (e) => {
+    if (!e.target.dataset?.carried) return;
+    delete e.target.dataset.carried;
+    e.target.form?.requestSubmit();
+  });
+
+  // Redrawing under a held button would lose the click.
+  let released = Promise.resolve();
+  let release = () => {};
+  document.addEventListener("pointerdown", () => {
+    release();
+    released = new Promise((done) => { release = done; });
+  }, true);
+  for (const type of ["pointerup", "pointercancel", "dragend"]) {
+    // After the click that follows it.
+    document.addEventListener(type, () => setTimeout(release), true);
+  }
+
+  // Names a form, and a control in it, the same way before and after a redraw.
+  const formKey = (action, provider) => `${new URL(action, location.href).pathname} ${provider ?? ""}`;
+  const keyOfForm = (form) => formKey(form.action, form.querySelector('input[type="hidden"][name="provider"]')?.value);
+  const controlKey = (el) => [
+    el.form && keyOfForm(el.form),
+    el.name || el.getAttribute("aria-label") || el.textContent,
+    el.closest(".range")?.dataset.warn,
+  ].join(" ");
+  const edited = (el) => {
+    if (el.type === "checkbox") return el.checked !== el.defaultChecked;
+    if (el.tagName === "SELECT") {
+      const first = [...el.options].find((o) => o.defaultSelected) ?? el.options[0];
+      return el.value !== first?.value;
+    }
+    return el.value !== el.defaultValue;
+  };
+
+  // Redraws, keeping the open sections, the focus and any edit not in `sent`.
+  async function redrawKeeping(doc, action, sent) {
+    await released;
+    const main = document.querySelector("main.content");
+    const open = [...main.querySelectorAll("details")].map((d) => d.open);
+    const saved = formKey(action, sent.get("provider"));
+    const kept = new Map();
+    for (const el of main.querySelectorAll("form[data-autosave] :is(input, select, textarea)")) {
+      if (el.type === "hidden" || el.name.startsWith("fallback") || !edited(el)) continue;
+      const wasSent = el.type === "checkbox" ? el.checked === sent.has(el.name) : el.value === sent.get(el.name)?.replaceAll("\r\n", "\n");
+      if (keyOfForm(el.form) === saved && wasSent) continue;
+      kept.set(controlKey(el), { value: el.value, checked: el.checked });
+    }
+    const active = main.contains(document.activeElement) ? document.activeElement : null;
+    const focus = active && { key: controlKey(active), start: active.selectionStart, end: active.selectionEnd };
+
+    await redraw(doc);
+    main.querySelectorAll("details").forEach((d, i) => { d.open = open[i] ?? d.open; });
+    for (const el of main.querySelectorAll("input, select, textarea, button")) {
+      const key = controlKey(el);
+      const edit = el.type !== "hidden" && kept.get(key);
+      if (edit) {
+        if (el.type === "checkbox") el.checked = edit.checked;
+        else el.value = edit.value;
+        el.dataset.carried = "true";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      if (focus && key === focus.key) {
+        el.focus({ preventScroll: true });
+        if (focus.start != null) el.setSelectionRange(focus.start, focus.end);
+      }
+    }
+  }
+
+  // Saves go one at a time, in the order the changes were made.
+  let saves = Promise.resolve();
+  let queued = null;
+  function autosave(form) {
+    const action = form.action;
+    const body = new URLSearchParams(new FormData(form));
+    const key = `${action}?${body}`;
+    // Enter in a field both changes it and submits the form.
+    if (key === queued) return;
+    queued = key;
+    saves = saves.then(async () => {
+      try {
+        await send(action, body, body);
+      } catch (err) {
+        errorToast(`Could not reach AI Worker Control: ${err.message}`);
+      } finally {
+        if (queued === key) queued = null;
+      }
+    });
   }
 
   document.addEventListener("submit", async (e) => {
     const form = e.target;
     if (e.defaultPrevented || form.method !== "post") return;
     e.preventDefault();
+    if (form.hasAttribute("data-autosave")) return autosave(form);
     if (form.getAttribute("aria-busy")) return;
     form.setAttribute("aria-busy", "true");
+    const submitter = e.submitter;
+    const action = submitter?.hasAttribute("formaction") ? submitter.formAction : form.action;
     try {
-      await send(form, e.submitter);
+      await send(action, new URLSearchParams(new FormData(form, submitter)));
     } catch (err) {
       // Not posted again: the change may already have been made.
       errorToast(`Could not reach AI Worker Control: ${err.message}`);

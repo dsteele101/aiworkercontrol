@@ -14,11 +14,19 @@
     add.disabled = [...template().querySelectorAll("option")].every((o) => taken.includes(o.value));
   };
   const template = () => document.getElementById("fallback-template").content;
+  // Tells the page the list changed, so it is saved.
+  const changed = () => list.dispatchEvent(new Event("change", { bubbles: true }));
+  const order = () => [...list.querySelectorAll("select")].map((s) => s.value).join();
+  let before = "";
   const wire = (row) => {
-    row.querySelector(".remove").onclick = () => { row.remove(); refresh(); };
+    row.querySelector(".remove").onclick = () => { row.remove(); refresh(); changed(); };
     row.querySelector("select").onchange = refresh;
-    row.ondragstart = () => { dragged = row; row.classList.add("dragging"); };
-    row.ondragend = () => { dragged = null; row.classList.remove("dragging"); };
+    row.ondragstart = () => { dragged = row; before = order(); row.classList.add("dragging"); };
+    row.ondragend = () => {
+      dragged = null;
+      row.classList.remove("dragging");
+      if (order() !== before) changed();
+    };
     row.ondragover = (e) => {
       e.preventDefault();
       if (!dragged || dragged === row) return;
@@ -36,6 +44,7 @@
     list.appendChild(row);
     wire(row);
     refresh();
+    changed();
   };
   refresh();
   form.addEventListener("submit", () => {
