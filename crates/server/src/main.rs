@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 
 mod shutdown;
+mod update;
 
 const DEFAULT_PORT: u16 = 8787;
 /// How often the pull requests of items in review are checked.
@@ -29,8 +30,34 @@ const ISSUES_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300)
 /// How often projects are looked at for changes to map.
 const MAP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Runtime::new().context("starting the runtime")?;
+    let restart = runtime.block_on(serve())?;
+    // Dropping the runtime drops every worker's run, which stops each agent's
+    // whole process group. Items left in progress go back to open on the next
+    // start.
+    drop(runtime);
+    match restart {
+        Some(Restart {
+            binary,
+            running,
+            intake,
+        }) => Err(update::restart(&binary, running, intake))
+            .with_context(|| format!("restarting as {}", binary.display())),
+        None => Ok(()),
+    }
+}
+
+/// A new build to replace this process with, and how to leave the pool.
+struct Restart {
+    binary: PathBuf,
+    running: bool,
+    intake: bool,
+}
+
+/// Serves the dashboard until the user stops the app, or a new build is
+/// ready to take over.
+async fn serve() -> anyhow::Result<Option<Restart>> {
     let (root, port) = parse_args(std::env::args().skip(1))?;
     let root =
         std::path::absolute(&root).with_context(|| format!("resolving {}", root.display()))?;
@@ -54,13 +81,27 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(refresh_usage(state.clone()));
     tokio::spawn(import_issues(state.clone()));
     tokio::spawn(map_changes(state.clone()));
+    update::resume(&state);
+    let (restart_to, restart) = tokio::sync::oneshot::channel();
+    let updates = state.clone();
+    let stopped = async move {
+        tokio::select! {
+            () = stop_requested() => {}
+            binary = update::ready(updates.clone()) => {
+                // Read last, so a Start or Stop clicked while draining counts.
+                let pool = updates.pool().snapshot();
+                let _ = restart_to.send(Restart {
+                    binary,
+                    running: pool.running,
+                    intake: pool.intake,
+                });
+            }
+        }
+    };
     axum::serve(listener, server::router(state))
-        .with_graceful_shutdown(stop_requested())
+        .with_graceful_shutdown(stopped)
         .await?;
-    // Returning drops the runtime and with it every worker's run, which
-    // stops each agent's whole process group. Items left in progress go back
-    // to open on the next start.
-    Ok(())
+    Ok(restart.await.ok())
 }
 
 /// Resolves when the user stops the app with Ctrl-C or SIGTERM, so it exits

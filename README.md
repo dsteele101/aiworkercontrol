@@ -91,6 +91,8 @@ an empty `<name>.top` file beside it marks it.
   goes on hold, listed under **Needs attention** with the reason. **Override
   rejection** has the workers do it anyway, without checking again; **Close**
   drops it.
+- **Auto-update:** rebuilds and restarts itself when `main` moves on, without
+  interrupting a running agent.
 - **Safety:** agents that hang are stopped along with their whole process tree,
   and the server listens on loopback only.
 
@@ -139,6 +141,19 @@ Pass options after `--` when using cargo:
 ```bash
 cargo run --release -p server -- --port 9000
 ```
+
+### Auto-update
+
+With **Auto-update** on in Settings, the app checks `origin/main` every few
+minutes. When it has moved on, the app builds it in `worktrees/.update/` and
+checks that the new binary launches. It then lets the running agents finish,
+taking no new work, and replaces itself, keeping its arguments, terminal, and
+whether the workers were started. The log warns before it restarts.
+
+The root directory must be a git checkout of this repository, and the running
+build must come from a commit on `main`; a build of local work is left alone.
+A build that fails is logged and the current version keeps running. A build
+that launches and then crashes is not recovered: start the app again by hand.
 
 ### First run
 

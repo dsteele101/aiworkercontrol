@@ -77,6 +77,9 @@ pub struct Settings {
     /// what they look at.
     #[serde(default)]
     pub research: Research,
+    /// Restart into a new build of the app when its `main` branch moves on.
+    #[serde(default)]
+    pub auto_update: bool,
 }
 
 /// The default for [`Settings::suggestion_retention_days`].
@@ -256,6 +259,7 @@ impl Default for Settings {
             suggestion_retention_days: DEFAULT_RETENTION_DAYS,
             follow_all_comments: false,
             follow_ci_logs: false,
+            auto_update: false,
             max_unreviewed_reworks: DEFAULT_MAX_UNREVIEWED_REWORKS,
             claim_order: ClaimOrder::default(),
             research: Research::default(),
