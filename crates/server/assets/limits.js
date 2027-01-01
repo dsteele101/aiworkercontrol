@@ -1,6 +1,7 @@
 // Makes the usage-limit bars draggable. Each bar edits the two fields named
 // by its data-warn and data-stop, and redraws its green, amber and red as the
-// marks move; the fields stay the source of truth, so saving works as before.
+// marks move; the fields stay the source of truth, and a finished move is
+// announced as a change to them.
 (() => {
   const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
@@ -58,6 +59,11 @@
       place();
       write();
     };
+    const commit = () => {
+      if (warnField.value !== warnField.defaultValue || stopField.value !== stopField.defaultValue) {
+        stopField.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    };
     const percentAt = (x) => {
       const box = rail.getBoundingClientRect();
       return ((x - box.left) / box.width) * 100;
@@ -85,6 +91,7 @@
         const release = (e) => {
           el.classList.remove("held");
           if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+          commit();
         };
         el.addEventListener("pointerup", release);
         el.addEventListener("pointercancel", release);
@@ -101,6 +108,7 @@
             removeWarn(mark.index);
           }
         });
+        el.addEventListener("keyup", commit);
         el.addEventListener("dblclick", () => { if (mark.kind === "warn") removeWarn(mark.index); });
         range.appendChild(el);
       }
@@ -110,6 +118,7 @@
       warn.splice(index, 1);
       write();
       build();
+      commit();
     };
 
     // A double-click on the bar adds a warning level there.
@@ -120,6 +129,7 @@
       warn = [...warn, v].sort((a, b) => a - b);
       write();
       build();
+      commit();
     });
     // Typing in a field moves the marks to match.
     const refresh = () => { read(); build(); };

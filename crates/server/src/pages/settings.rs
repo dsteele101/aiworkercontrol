@@ -156,40 +156,40 @@ pub(crate) fn settings(
                 section.ssec #s-workers {
                     h2 { "Workers" }
                     p.lead { "How many agents run, how long an item may take, and how follow-up work is handled." }
-                    form.srow method="post" action="/workers" {
+                    form.srow method="post" action="/workers" data-autosave {
                         input type="hidden" name="back" value="settings";
                         div.sfield {
                             label.f for="count" { "Number of workers" }
-                            input #count type="number" name="count" min="0" max=(MAX_WORKERS) value=(settings.workers);
+                            input #count type="number" name="count" min="0" max=(MAX_WORKERS) value=(settings.workers) required;
                         }
-                        button { "Save" }
+                        noscript { button { "Save" } }
                     }
-                    form.srow method="post" action="/settings/max-turns" {
+                    form.srow method="post" action="/settings/max-turns" data-autosave {
                         div.sfield {
                             label.f for="max_turns" { "Turns per item before hold" }
-                            input #max_turns type="number" name="max_turns" min="1" max=(MAX_TURNS) value=(settings.max_turns);
+                            input #max_turns type="number" name="max_turns" min="1" max=(MAX_TURNS) value=(settings.max_turns) required;
                             p.hint {
                                 "Every agent run on an item is a turn, failed ones included; failures retry until "
                                 "the limit, then the item goes on hold for you to review and return."
                             }
                         }
-                        button { "Save" }
+                        noscript { button { "Save" } }
                     }
-                    form.srow method="post" action="/settings/max-held" {
+                    form.srow method="post" action="/settings/max-held" data-autosave {
                         div.sfield {
                             label.f for="max_held" { "Most items on hold" }
-                            input #max_held type="number" name="max_held" min="1" max=(MAX_HELD) value=(settings.max_held);
+                            input #max_held type="number" name="max_held" min="1" max=(MAX_HELD) value=(settings.max_held) required;
                             p.hint {
                                 "Once this many items are on hold, workers stop taking new items from open "
                                 "until you return or close some. Reworks of items in review carry on."
                             }
                         }
-                        button { "Save" }
+                        noscript { button { "Save" } }
                     }
-                    form.srow method="post" action="/settings/reassess-after" {
+                    form.srow method="post" action="/settings/reassess-after" data-autosave {
                         div.sfield {
                             label.f for="reassess_after" { "Reassess feedback after turns" }
-                            input #reassess_after type="number" name="reassess_after" min="0" max=(MAX_TURNS) value=(settings.reassess_after_turns);
+                            input #reassess_after type="number" name="reassess_after" min="0" max=(MAX_TURNS) value=(settings.reassess_after_turns) required;
                             p.hint {
                                 "Once an item has used this many turns, each further rework first reads all the "
                                 "feedback on its pull request, finds the recurring themes and their root cause, "
@@ -197,12 +197,12 @@ pub(crate) fn settings(
                                 "0 turns this off."
                             }
                         }
-                        button { "Save" }
+                        noscript { button { "Save" } }
                     }
-                    form.srow method="post" action="/settings/max-unreviewed-reworks" {
+                    form.srow method="post" action="/settings/max-unreviewed-reworks" data-autosave {
                         div.sfield {
                             label.f for="max_unreviewed_reworks" { "Hold after reworks no reviewer asked for" }
-                            input #max_unreviewed_reworks type="number" name="max_unreviewed_reworks" min="0" max=(MAX_TURNS) value=(settings.max_unreviewed_reworks);
+                            input #max_unreviewed_reworks type="number" name="max_unreviewed_reworks" min="0" max=(MAX_TURNS) value=(settings.max_unreviewed_reworks) required;
                             p.hint {
                                 "When an item has been reworked this many times in a row for merge conflicts, "
                                 "bot comments or failing checks alone, with no reviewer asking for changes, "
@@ -210,20 +210,20 @@ pub(crate) fn settings(
                                 "count again. 0 never holds."
                             }
                         }
-                        button { "Save" }
+                        noscript { button { "Save" } }
                     }
-                    form.srow method="post" action="/settings/suggestion-retention" {
+                    form.srow method="post" action="/settings/suggestion-retention" data-autosave {
                         div.sfield {
                             label.f for="days" { "Days to keep rejected suggestions" }
-                            input #days type="number" name="days" min="1" max=(MAX_RETENTION_DAYS) value=(settings.suggestion_retention_days);
+                            input #days type="number" name="days" min="1" max=(MAX_RETENTION_DAYS) value=(settings.suggestion_retention_days) required;
                             p.hint {
                                 "A rejected suggestion for the agent instructions can be restored from the "
                                 "dashboard until this many days have passed."
                             }
                         }
-                        button { "Save" }
+                        noscript { button { "Save" } }
                     }
-                    form.srow method="post" action="/settings/claim-order" {
+                    form.srow method="post" action="/settings/claim-order" data-autosave {
                         div.sfield {
                             label.f for="order" { "Take new items" }
                             select #order name="order" {
@@ -236,9 +236,9 @@ pub(crate) fn settings(
                                 "file was last changed. Reworks of items in review always come first."
                             }
                         }
-                        button { "Save" }
+                        noscript { button { "Save" } }
                     }
-                    form.srow method="post" action="/settings/review-comments" {
+                    form.srow method="post" action="/settings/review-comments" data-autosave {
                         label.switch {
                             input type="checkbox" name="follow_all_comments" checked[settings.follow_all_comments];
                             div {
@@ -249,9 +249,9 @@ pub(crate) fn settings(
                                 }
                             }
                         }
-                        button { "Save" }
+                        noscript { button { "Save" } }
                     }
-                    form.srow method="post" action="/settings/auto-update" {
+                    form.srow method="post" action="/settings/auto-update" data-autosave {
                         label.switch {
                             input type="checkbox" name="auto_update" checked[settings.auto_update];
                             div {
@@ -263,9 +263,9 @@ pub(crate) fn settings(
                                 }
                             }
                         }
-                        button { "Save" }
+                        noscript { button { "Save" } }
                     }
-                    form.srow method="post" action="/settings/ci-logs" {
+                    form.srow method="post" action="/settings/ci-logs" data-autosave {
                         label.switch {
                             input type="checkbox" name="follow_ci_logs" checked[settings.follow_ci_logs];
                             div {
@@ -276,14 +276,14 @@ pub(crate) fn settings(
                                 }
                             }
                         }
-                        button { "Save" }
+                        noscript { button { "Save" } }
                     }
                 }
 
                 section.ssec #s-providers {
                     h2 { "AI providers" }
                     p.lead { "Choose which provider the workers use, and how each one signs in." }
-                    form.srow method="post" action="/settings/active" {
+                    form.srow method="post" action="/settings/active" data-autosave {
                         div.sfield {
                             label.f for="active" { "Workers use" }
                             select #active name="provider" {
@@ -292,7 +292,7 @@ pub(crate) fn settings(
                                 }
                             }
                         }
-                        button { "Use" }
+                        noscript { button { "Use" } }
                     }
                     div.pcards {
                         @for p in &settings.providers {
@@ -313,7 +313,7 @@ pub(crate) fn settings(
                                 } @else {
                                     p.hint { "API key only; this provider has no plan login." }
                                 }
-                                form method="post" action="/settings/provider" {
+                                form method="post" action="/settings/provider" data-autosave {
                                     input type="hidden" name="provider" value=(provider_value(p.provider));
                                     @if p.provider.supports_plan() {
                                         label.switch {
@@ -377,7 +377,7 @@ pub(crate) fn settings(
                                         }
                                     }
                                     p.bar style="margin-top:12px" {
-                                        button { "Save" }
+                                        noscript { button { "Save" } }
                                         @if !p.api_key.is_empty() {
                                             label.check { input type="checkbox" name="clear_key"; "Remove saved key" }
                                         }
@@ -397,7 +397,7 @@ pub(crate) fn settings(
                         "At a warning level the dashboard flags a provider. At the stop level no new run starts on it; "
                         "running agents finish their item."
                     }
-                    form method="post" action="/settings/limits" {
+                    form method="post" action="/settings/limits" data-autosave {
                         h3 { "Current window" }
                         (limit_bar("warn", "stop", &settings.limits.warn, settings.limits.stop))
                         div.fields {
@@ -407,7 +407,7 @@ pub(crate) fn settings(
                             }
                             div {
                                 label.f for="stop" { "Stop at (%)" }
-                                input #stop type="number" name="stop" min="1" max="100" value=(settings.limits.stop);
+                                input #stop type="number" name="stop" min="1" max="100" value=(settings.limits.stop) required;
                             }
                         }
                         h3 { "Week" }
@@ -419,7 +419,7 @@ pub(crate) fn settings(
                             }
                             div {
                                 label.f for="week_stop" { "Stop at (%)" }
-                                input #week_stop type="number" name="week_stop" min="1" max="100" value=(settings.limits.week_stop);
+                                input #week_stop type="number" name="week_stop" min="1" max="100" value=(settings.limits.week_stop) required;
                             }
                         }
                         label.switch style="margin-top:8px" {
@@ -438,10 +438,10 @@ pub(crate) fn settings(
                         template #fallback-template { (fallback_row(None)) }
                         p { button type="button" #add-fallback { "Add provider" } }
                         p.bar {
-                            button.primary { "Save" }
+                            noscript { button.primary { "Save" } }
                             span.hint {
                                 "Levels apply to each window a provider reports, the current one and the week. "
-                                "Each fallback uses the model and effort on its card above, and is skipped unless it is set up. Drag a row by its handle to reorder; nothing changes until you save. "
+                                "Each fallback uses the model and effort on its card above, and is skipped unless it is set up. Drag a row by its handle to reorder. "
                                 "Plan logins report their usage; a provider on an API key doesn't (except OpenRouter on a free model, which reports its daily free-request allowance, and Cloudflare with an analytics token, which reports its daily free neurons), so it is never stopped."
                             }
                         }
@@ -450,7 +450,7 @@ pub(crate) fn settings(
                     }
                     details.ssub {
                         summary { "Per-provider usage limits" }
-                        form method="post" action="/settings/provider-limits" {
+                        form method="post" action="/settings/provider-limits" data-autosave {
                             p.hint {
                                 "Overrides the plan usage limits above for one provider, whether or not it is active. Leave a field blank to follow the global level."
                             }
@@ -471,7 +471,7 @@ pub(crate) fn settings(
                                     }
                                 }
                             }
-                            p.bar { button.primary { "Save" } }
+                            p.bar { noscript { button.primary { "Save" } } }
                         }
                     }
                 }
@@ -481,7 +481,7 @@ pub(crate) fn settings(
                     p.lead {
                         "Spreads items across " (settings.active.label()) " and the fallbacks above, among those under their stop level."
                     }
-                    form method="post" action="/settings/balancing" {
+                    form method="post" action="/settings/balancing" data-autosave {
                         div.fields {
                             div {
                                 label.f for="scheme" { "Scheme" }
@@ -495,7 +495,7 @@ pub(crate) fn settings(
                                 div {
                                     @let name = format!("weight_{}", provider_value(p));
                                     label.f for=(name) { (p.label()) " weight" }
-                                    input id=(name) type="number" name=(name) min="1" max=(MAX_WEIGHT) value=(settings.balancing.weight(p));
+                                    input id=(name) type="number" name=(name) min="1" max=(MAX_WEIGHT) value=(settings.balancing.weight(p)) required;
                                 }
                             }
                         }
@@ -506,7 +506,7 @@ pub(crate) fn settings(
                                 span { "Off: a rework waits for the provider that opened its pull request." }
                             }
                         }
-                        p.bar { button.primary { "Save" } }
+                        p.bar { noscript { button.primary { "Save" } } }
                         ul.hint {
                             li { strong { "Priority failover" } ": the active provider, then each fallback in order once the ones before it reach the stop level." }
                             li { strong { "Round robin" } ": each provider in turn." }
