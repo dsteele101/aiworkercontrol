@@ -168,6 +168,16 @@ fn queue_row<'a>(
                 ("Changes requested", "warn", "edit"),
             )
         }
+        ItemState::InReview if meta.stuck.is_some() => (
+            format!(
+                "stuck: a rework already answered this {} feedback and it still stands ({used})",
+                meta.stuck.as_deref().unwrap_or_default()
+            ),
+            "bad",
+            0,
+            true,
+            ("Stuck", "bad", "alert"),
+        ),
         ItemState::InReview if meta.ci_running => (
             format!("waiting for CI to finish ({used})"),
             "warn",

@@ -63,6 +63,11 @@ pub struct ItemMeta {
     /// when it was last read, so its feedback is waiting for them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ci_running: bool,
+    /// The kinds of feedback still standing on an item in review although a
+    /// rework already answered them on this commit, so no check will queue
+    /// another: a person has to step in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<String>,
     /// The branch on the push remote that holds the pull request's head, when
     /// it is not the item's own `ai/` branch: set for an imported pull
     /// request, which is pushed to without replacing what is there.

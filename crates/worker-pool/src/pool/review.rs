@@ -200,6 +200,7 @@ impl Supervisor {
         let change = match status.state {
             PrState::Merged => {
                 meta.needs_rework = None;
+                meta.stuck = None;
                 meta.save(queue, ItemState::InReview, item)?;
                 queue.transition(item, ItemState::InReview, ItemState::Closed)?;
                 self.shared.record(item, EventKind::Merged, None);
@@ -211,6 +212,7 @@ impl Supervisor {
                 ReviewChange::Merged
             }
             PrState::Closed => {
+                meta.stuck = None;
                 meta.hold_reason = Some(format!(
                     "its pull request was closed without merging: {url}"
                 ));
@@ -224,21 +226,28 @@ impl Supervisor {
                 if meta.needs_rework.is_some() {
                     return Ok(None);
                 }
-                if meta.ci_running != status.ci_running {
+                // Feedback on a commit already reworked is left alone, unless a
+                // reviewer has asked for changes again since or there is
+                // something new to answer, like a comment or a merge conflict.
+                let stuck = status
+                    .feedback
+                    .as_deref()
+                    .filter(|feedback| {
+                        meta.answered_head.as_deref() == Some(status.head.as_str())
+                            && status.reviewed_at <= meta.answered_review_at
+                            && !has_news(feedback, meta.answered_feedback.as_deref())
+                    })
+                    .map(|feedback| feedback_kinds(feedback).join(", "));
+                if meta.ci_running != status.ci_running || meta.stuck != stuck {
                     meta.ci_running = status.ci_running;
+                    meta.stuck = stuck;
                     meta.save(queue, ItemState::InReview, item)?;
                     self.shared.changed();
                 }
                 let Some(feedback) = status.feedback else {
                     return Ok(status.held.map(ReviewChange::Held));
                 };
-                // Feedback on a commit already reworked is left alone, unless a
-                // reviewer has asked for changes again since or there is
-                // something new to answer, like a comment or a merge conflict.
-                if meta.answered_head.as_deref() == Some(status.head.as_str())
-                    && status.reviewed_at <= meta.answered_review_at
-                    && !has_news(&feedback, meta.answered_feedback.as_deref())
-                {
+                if meta.stuck.is_some() {
                     return Ok(Some(ReviewChange::AlreadyAnswered));
                 }
                 let kinds = feedback_kinds(&feedback);

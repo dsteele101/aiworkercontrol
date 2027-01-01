@@ -2096,7 +2096,14 @@ async fn comments_that_need_no_change_send_the_item_back_to_review() {
         pool.check_review(&item).await.unwrap(),
         Some(ReviewChange::AlreadyAnswered)
     );
-    assert_eq!(pool.meta(State::InReview, &item).unwrap(), meta);
+    // It is marked for a person, and left otherwise as it was.
+    let mut expected = meta;
+    expected.stuck = Some("comments".into());
+    assert_eq!(pool.meta(State::InReview, &item).unwrap(), expected);
+    // Once the feedback is gone the mark goes too.
+    fs::write(bin.join("gh.comments.json"), "[]").unwrap();
+    assert_eq!(pool.check_review(&item).await.unwrap(), None);
+    assert_eq!(pool.meta(State::InReview, &item).unwrap().stuck, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2266,7 +2273,9 @@ async fn reworking_again_acts_on_feedback_a_rework_left_standing() {
         pool.check_review(&item).await.unwrap(),
         Some(ReviewChange::AlreadyAnswered)
     );
-    assert_eq!(pool.meta(State::InReview, &item).unwrap(), meta);
+    let mut expected = meta;
+    expected.stuck = Some("comments".into());
+    assert_eq!(pool.meta(State::InReview, &item).unwrap(), expected);
 
     // Reworking again is the way past it.
     assert_eq!(
@@ -2279,6 +2288,7 @@ async fn reworking_again_acts_on_feedback_a_rework_left_standing() {
             .needs_rework
             .is_some()
     );
+    assert_eq!(pool.meta(State::InReview, &item).unwrap().stuck, None);
     assert!(matches!(
         pool.rework_again(&item).await,
         Err(PoolError::ReworkQueued(_))
