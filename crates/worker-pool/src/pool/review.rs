@@ -24,6 +24,13 @@ pub enum ReviewChange {
     /// Nothing: its feedback still stands, but a rework already answered it
     /// without pushing anything. Only a check of the one item reports this.
     AlreadyAnswered,
+    /// Nothing: a reviewer's comment says they are holding the pull request,
+    /// and there is nothing else to act on. Carries the latest such comment.
+    /// Only a check of the one item reports this.
+    Held(String),
+    /// The item could not be checked, for this reason. Only a check of all of
+    /// them reports this.
+    Failed(String),
 }
 
 impl Supervisor {
@@ -33,23 +40,31 @@ impl Supervisor {
     /// the next free worker. Inline comments count only with
     /// [`PoolConfig::follow_all_comments`]. Feedback on a commit already
     /// reworked is not acted on again, unless a reviewer requests changes anew.
+    /// An item that cannot be checked is reported as [`ReviewChange::Failed`]
+    /// and the rest are still checked.
     pub async fn check_reviews(&self) -> Result<Vec<(WorkItem, ReviewChange)>, PoolError> {
         let config = self.config();
         let gh = github::program(config.cli_dir.as_deref());
         let follow_all = config.follow_all_comments;
         let mut changes = Vec::new();
         for item in self.queue().list(ItemState::InReview)? {
-            match self.check_item(&gh, &item, follow_all).await? {
-                None | Some(ReviewChange::AlreadyAnswered) => {}
-                Some(change) => changes.push((item, change)),
+            match self.check_item(&gh, &item, follow_all).await {
+                Ok(None | Some(ReviewChange::AlreadyAnswered | ReviewChange::Held(_))) => {}
+                Ok(Some(change)) => changes.push((item, change)),
+                Err(e) => changes.push((item, ReviewChange::Failed(e.to_string()))),
             }
         }
         for item in self.queue().list(ItemState::Hold)? {
-            if self.close_if_merged(&gh, &item).await? {
-                changes.push((item, ReviewChange::Merged));
+            match self.close_if_merged(&gh, &item).await {
+                Ok(true) => changes.push((item, ReviewChange::Merged)),
+                Ok(false) => {}
+                Err(e) => changes.push((item, ReviewChange::Failed(e.to_string()))),
             }
         }
-        if !changes.is_empty() {
+        if changes
+            .iter()
+            .any(|(_, c)| !matches!(c, ReviewChange::Failed(_)))
+        {
             self.shared.touched();
         }
         Ok(changes)
@@ -90,7 +105,10 @@ impl Supervisor {
         }
         let gh = github::program(self.config().cli_dir.as_deref());
         let change = self.check_item(&gh, item, true).await?;
-        if !matches!(change, None | Some(ReviewChange::AlreadyAnswered)) {
+        if !matches!(
+            change,
+            None | Some(ReviewChange::AlreadyAnswered | ReviewChange::Held(_))
+        ) {
             self.shared.touched();
         }
         Ok(change)
@@ -212,7 +230,7 @@ impl Supervisor {
                     self.shared.changed();
                 }
                 let Some(feedback) = status.feedback else {
-                    return Ok(None);
+                    return Ok(status.held.map(ReviewChange::Held));
                 };
                 // Feedback on a commit already reworked is left alone, unless a
                 // reviewer has asked for changes again since or there is

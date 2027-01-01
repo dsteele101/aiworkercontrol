@@ -193,7 +193,14 @@ pub(crate) struct ReviewStatus {
     /// Whether checks are still running on `head`. Feedback is held back
     /// until they finish, so it can include what they report.
     pub ci_running: bool,
+    /// The latest conversation comment on `head` saying its author is holding
+    /// the pull request. Read only with the other conversation comments, and
+    /// never part of `feedback`.
+    pub held: Option<String>,
 }
+
+/// Marks a reviewer's comment as a status ("held until ..."), not a request.
+const HELD_MARKER: &str = "<!-- pr-review-held -->";
 
 /// Reads where the pull request at `url` stands. While checks are running on
 /// its latest commit there is no feedback yet; see [`ReviewStatus::ci_running`].
@@ -243,6 +250,7 @@ pub(crate) async fn review_status(
             feedback: None,
             reviewed_at: None,
             ci_running: false,
+            held: None,
         });
     }
 
@@ -304,14 +312,15 @@ pub(crate) async fn review_status(
             feedback: None,
             reviewed_at: None,
             ci_running: true,
+            held: None,
         });
     }
     let failing = failing_checks(&checks(gh, url).await?);
     let comments = inline_comments(gh, url, &head, ignore).await?;
-    let notes = if any_comments {
+    let (notes, held) = if any_comments {
         conversation_comments(gh, url, &head, ignore).await?
     } else {
-        String::new()
+        (String::new(), None)
     };
     let conflicts = str_at(&view, "mergeable") == "CONFLICTING";
     // A reviewer without write access cannot request changes; their review
@@ -330,6 +339,7 @@ pub(crate) async fn review_status(
             feedback: None,
             reviewed_at: None,
             ci_running: false,
+            held,
         });
     }
 
@@ -381,6 +391,7 @@ pub(crate) async fn review_status(
         feedback: Some(text.trim().to_string()),
         reviewed_at,
         ci_running: false,
+        held,
     })
 }
 
@@ -550,12 +561,12 @@ async fn conversation_comments(
     url: &str,
     head: &str,
     ignore: &[String],
-) -> Result<String, PoolError> {
+) -> Result<(String, Option<String>), PoolError> {
     let Some((owner, repo, number)) = parse_pr_url(url) else {
-        return Ok(String::new());
+        return Ok((String::new(), None));
     };
     if head.is_empty() {
-        return Ok(String::new());
+        return Ok((String::new(), None));
     }
     let endpoint = format!("repos/{owner}/{repo}/issues/{number}/comments");
     let pages = json(
@@ -569,10 +580,19 @@ async fn conversation_comments(
         .filter_map(Value::as_array)
         .flatten();
     let mut text = String::new();
+    let mut held = None;
     for c in comments {
         let body = str_at(c, "body").trim();
         let bot = c.pointer("/user/type").and_then(Value::as_str) == Some("Bot");
-        if bot || !body.contains(head) || ignored(body, ignore) {
+        if bot || !body.contains(head) {
+            continue;
+        }
+        // Before the ignore list, so an ignored marker still shows the hold.
+        if body.contains(HELD_MARKER) {
+            held = Some(body.replace(HELD_MARKER, "").trim().to_string());
+            continue;
+        }
+        if ignored(body, ignore) {
             continue;
         }
         text.push_str(&format!(
@@ -583,7 +603,7 @@ async fn conversation_comments(
             body.replace('\n', "\n  "),
         ));
     }
-    Ok(text)
+    Ok((text, held))
 }
 
 /// Whether `body` carries one of the `ignore` markers: a note that is not
