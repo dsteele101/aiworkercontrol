@@ -693,6 +693,13 @@ fn review_message(
             "The feedback on {item} still stands: its last rework changed nothing on the \
              pull request. Use Rework again to have a worker act on it."
         ),
+        Some(ReviewChange::Held(comment)) => {
+            let words = comment.split_whitespace().collect::<Vec<_>>().join(" ");
+            let short: String = words.chars().take(300).collect();
+            let more = if short.len() < words.len() { "..." } else { "" };
+            format!("A reviewer is holding {item}; no rework queued. They said: {short}{more}")
+        }
+        Some(ReviewChange::Failed(e)) => return Err(format!("Could not check {item}: {e}")),
         None => format!(
             "Nothing new to act on for {item}: no changes requested, failing checks or \
              inline comments on the latest commit."

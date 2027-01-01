@@ -1570,6 +1570,65 @@ async fn requested_changes_are_reworked_in_the_same_worktree() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_held_comment_is_reported_and_queues_no_rework() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    with_pull_requests(&mut fx);
+    let (pool, item, head) = reviewed_item(&fx).await;
+    let mut project = fx.config.projects[0].clone();
+    project.ignore_comments = vec!["<!-- pr-review-held -->".into()];
+    let mut config = pool.config();
+    config.projects = vec![project];
+    pool.set_config(config);
+    fs::write(
+        fx.root.join("bin/gh.view.json"),
+        format!(r#"{{"state":"OPEN","headRefOid":"{head}","reviews":[]}}"#),
+    )
+    .unwrap();
+    fs::write(
+        fx.root.join("bin/gh.issue_comments.json"),
+        format!(
+            r#"[{{"body":"<!-- pr-review-held -->\nHeld at `{head}`.","user":{{"login":"maint","type":"User"}}}}]"#
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        pool.check_review(&item).await.unwrap(),
+        Some(ReviewChange::Held(format!("Held at `{head}`.")))
+    );
+    assert_eq!(
+        pool.meta(State::InReview, &item).unwrap().needs_rework,
+        None
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_that_cannot_be_checked_does_not_stop_the_others() {
+    let mut fx = fixture(&[("good.txt", "Fix it")], 1);
+    with_pull_requests(&mut fx);
+    let (pool, item, head) = reviewed_item(&fx).await;
+    // Listed before `good.txt`, and its metadata cannot be read.
+    let dir = fx.root.join("work/inreview/demo");
+    fs::write(dir.join("bad.txt"), "Broken").unwrap();
+    fs::write(dir.join("bad.meta.json"), "not json").unwrap();
+    fs::write(
+        fx.root.join("bin/gh.view.json"),
+        format!(r#"{{"state":"MERGED","headRefOid":"{head}","reviews":[]}}"#),
+    )
+    .unwrap();
+
+    let changes = pool.check_reviews().await.unwrap();
+    assert!(
+        matches!(
+            &changes[..],
+            [(bad, ReviewChange::Failed(_)), (good, ReviewChange::Merged)]
+                if bad.file == "bad.txt" && *good == item
+        ),
+        "{changes:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn one_item_can_be_checked_on_demand() {
     let mut fx = fixture(&[("good.txt", "Fix it")], 1);
     with_pull_requests(&mut fx);
