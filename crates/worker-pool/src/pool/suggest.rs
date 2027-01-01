@@ -179,7 +179,8 @@ impl Supervisor {
             Ok(())
         })?;
         self.shared.changed();
-        tokio::spawn(Arc::clone(&self.shared).evaluate_comment(project, id));
+        self.shared
+            .spawn_background(Arc::clone(&self.shared).evaluate_comment(project, id));
         Ok(())
     }
 
@@ -215,7 +216,8 @@ impl Supervisor {
             return Err(PoolError::CompactionRunning);
         }
         self.shared.changed();
-        tokio::spawn(Arc::clone(&self.shared).compact(project));
+        self.shared
+            .spawn_background(Arc::clone(&self.shared).compact(project));
         Ok(())
     }
 

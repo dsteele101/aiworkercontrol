@@ -66,6 +66,9 @@ const FAKE_CLAUDE: &str = r#"#!/bin/sh
 prompt=$(cat)
 echo "$@" >> "$(dirname "$0")/claude.calls"
 echo '{"type":"system","subtype":"init","model":"claude-test-1"}'
+case "$prompt" in *WAIT-FOR-GO*)
+  while [ ! -f "$(dirname "$0")/go" ]; do sleep 0.1; done ;;
+esac
 case "$prompt" in
   *"autonomous mapping agent"*)
     here=$(dirname "$0")
@@ -945,6 +948,35 @@ async fn resizing_spawns_and_retires_workers() {
 
     pool.stop();
     wait_for(&pool, |s| s.workers.is_empty()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn draining_finishes_running_items_and_takes_no_more() {
+    let fx = fixture(&[("a.txt", "WAIT-FOR-GO"), ("b.txt", "WAIT-FOR-GO")], 1);
+    let queue = Queue::new(fx.root.join("work"));
+    let pool = Supervisor::new(queue.clone(), fx.config.clone()).unwrap();
+    pool.start();
+    wait_for(&pool, |s| !s.workers.is_empty() && !idle(s)).await;
+
+    pool.set_draining(true);
+    assert!(!pool.is_idle());
+    fs::write(fx.root.join("bin/go"), "").unwrap();
+    let s = wait_for(&pool, |s| s.workers.is_empty()).await;
+
+    assert!(s.running, "draining leaves the user's choice alone");
+    assert!(pool.is_idle());
+    assert_eq!(queue.list(State::Closed).unwrap().len(), 1);
+    assert_eq!(queue.list(State::Open).unwrap().len(), 1);
+    // Starting again does nothing until draining is off.
+    pool.start();
+    assert!(pool.snapshot().workers.is_empty());
+
+    pool.set_draining(false);
+    wait_for(&pool, |s| {
+        queue.list(State::Closed).unwrap().len() == 2 && idle(s)
+    })
+    .await;
+    pool.stop();
 }
 
 #[tokio::test(flavor = "multi_thread")]

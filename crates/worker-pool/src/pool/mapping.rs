@@ -49,7 +49,7 @@ impl Supervisor {
     /// mapped project. Returns what went wrong.
     pub async fn map_changes(&self) -> Vec<PoolError> {
         let mut errors = Vec::new();
-        let running = *self.shared.running.borrow();
+        let running = *self.shared.running.borrow() && !*self.shared.draining.borrow();
         for project in self.config().projects.into_iter().filter(|p| p.active) {
             if running && project.auto_map && self.shared.map_due(&project.name) {
                 match self.shared.outdated(&project).await {
@@ -163,7 +163,7 @@ impl Shared {
             provider: pick.config,
             ..config
         };
-        tokio::spawn(Arc::clone(self).mapping(project, config, fallback, afresh));
+        self.spawn_background(Arc::clone(self).mapping(project, config, fallback, afresh));
         Ok(())
     }
 

@@ -20,6 +20,7 @@ pub use review::ReviewChange;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -115,6 +116,10 @@ struct Shared {
     /// Whether workers take new items from `open`; when off they only
     /// rework items already in review.
     intake: watch::Sender<bool>,
+    /// Whether the pool is winding down; see [`Supervisor::set_draining`].
+    draining: watch::Sender<bool>,
+    /// Agent tasks in flight outside the workers, such as a mapping run.
+    background: AtomicUsize,
     version: watch::Sender<u64>,
     state: Mutex<State>,
     wake: Notify,
@@ -179,6 +184,8 @@ impl Supervisor {
                 config: watch::Sender::new(config),
                 running: watch::Sender::new(false),
                 intake: watch::Sender::new(true),
+                draining: watch::Sender::new(false),
+                background: AtomicUsize::new(0),
                 version: watch::Sender::new(0),
                 state: Mutex::new(state),
                 wake: Notify::new(),
@@ -211,6 +218,26 @@ impl Supervisor {
     pub fn set_intake(&self, on: bool) {
         self.shared.intake.send_replace(on);
         self.shared.changed();
+    }
+
+    /// While on, workers finish the item or research run they are on and
+    /// then exit, and no maps are started automatically, so the app can
+    /// restart without interrupting an agent. [`PoolSnapshot::running`]
+    /// still says whether the user has the pool started, and
+    /// [`Supervisor::start`] only takes effect once this is off again.
+    /// Turning it off must happen inside a Tokio runtime.
+    pub fn set_draining(&self, on: bool) {
+        self.shared.draining.send_replace(on);
+        if !on && *self.shared.running.borrow() {
+            self.shared.spawn_missing();
+        }
+        self.shared.changed();
+    }
+
+    /// Whether no worker is left and no agent task is running in the
+    /// background: while draining, when it is safe to exit.
+    pub fn is_idle(&self) -> bool {
+        self.shared.lock().workers.is_empty() && self.shared.background.load(Ordering::SeqCst) == 0
     }
 
     /// Replaces the settings. Raising the worker count starts workers at
@@ -407,7 +434,22 @@ impl Shared {
         self.changed();
     }
 
+    /// Spawns `task`, which [`Supervisor::is_idle`] waits for.
+    fn spawn_background(self: &Arc<Self>, task: impl Future<Output = ()> + Send + 'static) {
+        // Counted before spawning, so a worker that starts one and then
+        // exits never leaves the pool looking idle in between.
+        self.background.fetch_add(1, Ordering::SeqCst);
+        let done = BackgroundTask(Arc::clone(self));
+        tokio::spawn(async move {
+            let _done = done;
+            task.await;
+        });
+    }
+
     fn spawn_missing(self: &Arc<Self>) {
+        if *self.draining.borrow() {
+            return;
+        }
         let target = self.config.borrow().workers;
         let mut state = self.lock();
         for id in 0..target {
@@ -416,5 +458,15 @@ impl Shared {
                 tokio::spawn(Arc::clone(self).worker(id));
             }
         }
+    }
+}
+
+/// Takes a finished background task off the count, however it ended.
+#[derive(Debug)]
+struct BackgroundTask(Arc<Shared>);
+
+impl Drop for BackgroundTask {
+    fn drop(&mut self) {
+        self.0.background.fetch_sub(1, Ordering::SeqCst);
     }
 }

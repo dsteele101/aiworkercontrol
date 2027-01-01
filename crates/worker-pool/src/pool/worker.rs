@@ -43,7 +43,9 @@ impl Shared {
     /// worker into leaving a slot empty or doubly filled.
     fn retire(&self, id: usize) -> bool {
         let mut state = self.lock();
-        let retire = !*self.running.borrow() || id >= self.config.borrow().workers;
+        let retire = !*self.running.borrow()
+            || *self.draining.borrow()
+            || id >= self.config.borrow().workers;
         if retire {
             state.workers.remove(&id);
         }
@@ -310,7 +312,7 @@ impl Shared {
                     kind: kind_of_failure,
                     error: reason.clone(),
                 };
-                tokio::spawn(Arc::clone(self).learn_from(
+                self.spawn_background(Arc::clone(self).learn_from(
                     project.clone(),
                     item.clone(),
                     body,
