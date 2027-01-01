@@ -380,7 +380,8 @@ impl ProjectMap {
                 .file_name()
                 .and_then(|n| n.to_str()?.strip_suffix(".md"))
                 .is_some_and(|id| self.components.iter().any(|c| c.id == id));
-            if !known {
+            // Guides are files; an agent's sandbox can leave directories here.
+            if !known && !path.is_dir() {
                 std::fs::remove_file(&path).map_err(PoolError::io("remove", &path))?;
             }
         }
@@ -542,6 +543,8 @@ mod tests {
             &TREE,
         )
         .unwrap();
+        // An agent's sandbox can leave empty directories among the guides.
+        std::fs::create_dir(guide_dir(&dir).join(".git")).unwrap();
         smaller.save(&dir).unwrap();
         assert!(!guide_dir(&dir).join("store.md").exists());
         assert!(guide_dir(&dir).join("ui.md").exists());
